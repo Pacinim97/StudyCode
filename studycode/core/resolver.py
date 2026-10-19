@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import builtins
 import re
+import sys
 import threading
 from dataclasses import dataclass, field
 
@@ -25,6 +26,7 @@ from .model import CLASS, FUNCTION, METHOD, Call, FileIndex, Symbol
 CERTAIN, PROBABLE, EXTERNAL, UNKNOWN = "certain", "probable", "external", "unknown"
 _RANK = {CERTAIN: 0, PROBABLE: 1, EXTERNAL: 2, UNKNOWN: 3}
 BUILTINS = frozenset(dir(builtins))
+_STDLIB = frozenset(getattr(sys, "stdlib_module_names", ())) | {"os", "sys", "typing"}
 CALLABLE = (CLASS, FUNCTION, METHOD)
 _DOTTED = re.compile(r"^[A-Za-z_]\w*(\.[A-Za-z_]\w*)*$")
 _CONSTRUCTED = re.compile(r"^([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\(.*\)$")
@@ -82,18 +84,34 @@ class Resolver:
             for fi in self.ix.all_files():
                 if fi.module:
                     self._modules.setdefault(fi.module, []).append(fi)
-        found = None
-        exact = self._modules.get(name)
-        if exact:
-            found = min(exact, key=lambda f: len(f.path))
-        else:
-            # il progetto può stare in una sottocartella: "src.pkg.util" vale per "pkg.util"
-            suffix = "." + name
-            cands = [f for m, fs in self._modules.items() if m.endswith(suffix) for f in fs]
-            if cands:
-                found = min(cands, key=lambda f: (len(f.module or ""), f.path))
+        found = self._match_module(name)
+        if found is None:
+            # La cartella aperta può essere il pacchetto stesso: aprendo ".../pip" i moduli
+            # si chiamano "_internal.utils", ma il codice importa "pip._internal.utils".
+            parts = name.split(".")
+            if parts[0] not in _STDLIB:
+                root = self.ix.root_name.lower()
+                order = sorted(range(1, len(parts)),
+                               key=lambda k: (parts[k - 1].lower() != root, k))
+                for k in order:
+                    found = self._match_module(".".join(parts[k:]), allow_suffix=False)
+                    if found is not None:
+                        break
         self._module_cache[name] = found
         return found
+
+    def _match_module(self, name: str, allow_suffix: bool = True) -> FileIndex | None:
+        exact = self._modules.get(name)
+        if exact:
+            return min(exact, key=lambda f: len(f.path))
+        if not allow_suffix:
+            return None
+        # il progetto può stare in una sottocartella: "src.pkg.util" vale per "pkg.util"
+        suffix = "." + name
+        cands = [f for m, fs in self._modules.items() if m.endswith(suffix) for f in fs]
+        if cands:
+            return min(cands, key=lambda f: (len(f.module or ""), f.path))
+        return None
 
     # -- nomi -------------------------------------------------------------------
     def _resolve_name(self, fi: FileIndex, name: str, scope: str, depth: int = 0) -> list[Symbol]:

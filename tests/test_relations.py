@@ -152,3 +152,18 @@ def test_api_relations(tmp_path):
     assert len(by_id["callers"]) == 2
     assert api.relations("../x.py::f")["error"] == "outside_root"
     assert api.relations("main.py::inesistente")["error"] == "not_found"
+
+
+def test_opened_folder_is_the_package_itself():
+    """Aprendo la cartella del pacchetto (es. .../miopacchetto) il codice importa con il
+    nome completo "miopacchetto.servizi.utils", ma i moduli dell'indice si chiamano
+    "servizi.utils": i collegamenti tra moduli devono funzionare lo stesso."""
+    indexer = Indexer()
+    indexer.start(Workspace(Path(__file__).parent / "fixtures" / "miopacchetto"))
+    indexer.wait(10)
+    r = Resolver(indexer.index)
+    aiuto = indexer.index.symbol("servizi/utils.py::aiuto")
+    (group,) = r.callers(aiuto)
+    assert group["caller"]["path"] == "cli.py" and group["confidence"] == CERTAIN
+    assert len(group["sites"]) == 2           # aiuto() e u.aiuto()
+    assert [e["caller"]["path"] for e in r.importers("servizi/utils.py")] == ["cli.py"]

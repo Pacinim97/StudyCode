@@ -28,6 +28,7 @@ class ProjectIndex:
         self._by_name: dict[str, list[Symbol]] = defaultdict(list)
         self._calls_by_name: dict[str, list] = defaultdict(list)
         self.version = 0   # cresce a ogni modifica: chi tiene una cache la svuota
+        self.root_name = ""  # nome della cartella aperta: spesso è anche il nome del pacchetto
 
     # -- aggiornamento -----------------------------------------------------
     def set_file(self, fi: FileIndex) -> None:
@@ -222,6 +223,7 @@ class Indexer:
             self._thread.join(timeout=5)
         self._cancel = threading.Event()
         self.index = ProjectIndex()
+        self.index.root_name = ws.root.name
         with self._lock:
             self._status = {"state": "running", "done": 0, "total": 0, "failed": 0, "started": time.time()}
         self._thread = threading.Thread(target=self._run, args=(ws, self.index, self._cancel),
