@@ -3,12 +3,12 @@ from pathlib import Path
 
 import pytest
 
-from codemap.api import Api
-from codemap.core import index as index_mod
-from codemap.core.index import Indexer, resolve_import
-from codemap.core.parsers import ParserUnavailable
-from codemap.core.workspace import Workspace
-from codemap.settings import Settings
+from studycode.api import Api
+from studycode.core import index as index_mod
+from studycode.core.index import Indexer, resolve_import
+from studycode.core.parsers import ParserUnavailable
+from studycode.core.workspace import Workspace
+from studycode.settings import Settings
 
 FIXTURE = Path(__file__).parent / "fixtures" / "py_demo"
 

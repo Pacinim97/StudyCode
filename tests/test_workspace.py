@@ -3,7 +3,7 @@ import sys
 
 import pytest
 
-from codemap.core.workspace import MAX_FILE_BYTES, Workspace, WorkspaceError
+from studycode.core.workspace import MAX_FILE_BYTES, Workspace, WorkspaceError
 
 
 @pytest.fixture
@@ -83,7 +83,7 @@ def test_write_roundtrip_and_conflict(project):
     with pytest.raises(WorkspaceError) as err:
         ws.write_file("main.py", "x", int(result["mtime_ns"]))
     assert err.value.code == "changed_on_disk"
-    assert not [p for p in project.iterdir() if p.name.startswith(".codemap-")]
+    assert not [p for p in project.iterdir() if p.name.startswith(".studycode-")]
 
 
 def test_write_never_creates_new_files(project):

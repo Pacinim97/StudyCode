@@ -33,9 +33,9 @@ _RANGES = {
 def default_path() -> Path:
     if sys.platform == "win32":
         base = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
-        return base / "CodeMap" / "settings.json"
+        return base / "StudyCode" / "settings.json"
     base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-    return base / "codemap" / "settings.json"
+    return base / "studycode" / "settings.json"
 
 
 def clean(data: dict) -> dict:
@@ -62,16 +62,27 @@ def clean(data: dict) -> dict:
     return out
 
 
+def legacy_path() -> Path:
+    """Dove salvavano le impostazioni le versioni chiamate ancora CodeMap (M1, M2)."""
+    p = default_path()
+    return p.parent.parent / ("CodeMap" if sys.platform == "win32" else "codemap") / p.name
+
+
 class Settings:
     def __init__(self, path: Path | None = None) -> None:
         self.path = path or default_path()
         self.data = self._load()
 
     def _load(self) -> dict:
-        try:
-            return clean(json.loads(self.path.read_text(encoding="utf-8")))
-        except (OSError, ValueError):
-            return dict(DEFAULTS)
+        candidates = [self.path]
+        if self.path == default_path():
+            candidates.append(legacy_path())  # prima volta dopo il cambio di nome
+        for candidate in candidates:
+            try:
+                return clean(json.loads(candidate.read_text(encoding="utf-8")))
+            except (OSError, ValueError):
+                continue
+        return dict(DEFAULTS)
 
     def update(self, changes: dict) -> dict:
         merged = dict(self.data)

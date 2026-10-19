@@ -11,15 +11,19 @@ Le variabili locali delle funzioni non entrano: renderebbero l'indice rumoroso.
 """
 from __future__ import annotations
 
+import re
+
 import tree_sitter as ts
 import tree_sitter_python as tsp
 
-from ..model import ATTRIBUTE, CLASS, FUNCTION, METHOD, VARIABLE, Call, FileIndex, Import, Symbol
+from ..model import ATTRIBUTE, CLASS, FUNCTION, METHOD, VARIABLE, Assign, Call, FileIndex, Import, Symbol
 from .base import LineMap, count_errors, one_line, text_of
 
 _LANGUAGE = ts.Language(tsp.language())
 
 _PATTERN_TYPES = {"pattern_list", "tuple_pattern", "list_pattern", "list_splat_pattern"}
+_TYPE_NAME = re.compile(r"[A-Za-z_][\w.]*")
+_TYPE_WRAPPERS = {"Optional", "typing.Optional", "Final", "typing.Final", "Annotated", "typing.Annotated"}
 
 
 def module_name_for(path: str) -> str | None:
@@ -59,6 +63,7 @@ class PythonParser:
         index.symbols = sorted(walker.symbols, key=lambda s: (s.line, s.col))
         index.imports = walker.imports
         index.calls = walker.calls
+        index.assigns = walker.assigns
         index.errors = count_errors(root)
         index.lines = walker.lines.line_count
         return index
@@ -71,6 +76,7 @@ class _Walker:
         self.symbols: list[Symbol] = []
         self.imports: list[Import] = []
         self.calls: list[Call] = []
+        self.assigns: list[Assign] = []
         self._ids: set[str] = set()
         self._seen_vars: set[tuple[str, str]] = set()  # (contenitore, nome) già registrati
 
@@ -146,6 +152,8 @@ class _Walker:
                     and "staticmethod" not in decorators:
                 self_name, class_qualname = params[0], scope.qualname
             inner = _Scope(qualname, "function", self_name, class_qualname)
+            for pname, ann in _param_annotations(params_node):
+                self._hint(node.start_point[0] + 1, qualname, pname, ann, "annotation")
             # valori predefiniti e annotazioni si valutano fuori dalla funzione
             for extra in (params_node, ret):
                 if extra is not None:
@@ -170,6 +178,8 @@ class _Walker:
 
     # -- variabili e attributi --------------------------------------------------
     def _assignment(self, node, scope: _Scope) -> None:
+        if scope.kind in ("function", "module"):
+            self._assign_hint(node, scope)
         targets = []
         current = node
         while current is not None and current.type == "assignment":  # a = b = 1
@@ -189,6 +199,30 @@ class _Walker:
                     if obj is not None and attr is not None and obj.type == "identifier" \
                             and text_of(obj) == scope.self_name:
                         self._add_var(node, attr, text_of(attr), scope.class_qualname, ATTRIBUTE)
+
+    def _assign_hint(self, node, scope: _Scope) -> None:
+        """Ricorda `x = Classe(...)` e `x: Classe` per capire più avanti su cosa si chiama x.metodo()."""
+        left = node.child_by_field_name("left")
+        if left is None or left.type != "identifier":
+            return
+        name = text_of(left)
+        line = node.start_point[0] + 1
+        type_node = node.child_by_field_name("type")
+        if type_node is not None:
+            self._hint(line, scope.qualname, name, text_of(type_node), "annotation")
+            return
+        right = node.child_by_field_name("right")
+        if right is not None and right.type == "call":
+            fn = right.child_by_field_name("function")
+            if fn is not None and fn.type in ("identifier", "attribute"):
+                value = text_of(fn)
+                if _TYPE_NAME.fullmatch(value):
+                    self.assigns.append(Assign(self.path, line, scope.qualname, name, value, "call"))
+
+    def _hint(self, line: int, scope: str, name: str, annotation: str, kind: str) -> None:
+        value = _type_from_annotation(annotation)
+        if value:
+            self.assigns.append(Assign(self.path, line, scope, name, value, kind))
 
     def _add_var(self, node, name_node, name, container: str, kind: str) -> None:
         key = (container, name)
@@ -284,6 +318,37 @@ def _param_names_from(node) -> list[str]:
         return []
     prefix = "*" if node.type == "list_splat_pattern" else "**"
     return [prefix + text_of(ident)]
+
+
+def _param_annotations(params) -> list[tuple[str, str]]:
+    out = []
+    if params is None:
+        return out
+    for p in params.named_children:
+        if p.type not in ("typed_parameter", "typed_default_parameter"):
+            continue
+        type_node = p.child_by_field_name("type")
+        name_node = p.child_by_field_name("name") if p.type == "typed_default_parameter" else \
+            next((c for c in p.named_children if c.type == "identifier"), None)
+        if type_node is not None and name_node is not None:
+            out.append((text_of(name_node), text_of(type_node)))
+    return out
+
+
+def _type_from_annotation(text: str) -> str | None:
+    """'Cane' -> 'Cane'; 'Optional[Cane]' / 'Cane | None' / "'Cane'" -> 'Cane'; 'list[Cane]' -> None."""
+    t = text.strip().strip("'\"").strip()
+    if "|" in t:
+        parts = [p.strip() for p in t.split("|") if p.strip() not in ("None", "")]
+        if len(parts) != 1:
+            return None
+        t = parts[0]
+    if "[" in t:
+        head, _, inner = t.partition("[")
+        if head.strip() not in _TYPE_WRAPPERS:
+            return None
+        t = inner.rsplit("]", 1)[0].split(",")[0].strip().strip("'\"")
+    return t if _TYPE_NAME.fullmatch(t) and t != "None" else None
 
 
 def _docstring(body) -> str | None:

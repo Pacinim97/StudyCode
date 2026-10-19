@@ -240,7 +240,7 @@ class Workspace:
         if len(data) > MAX_FILE_BYTES:
             raise WorkspaceError("too_large", f"{len(data)} byte")
         # Scrittura atomica: file temporaneo nella stessa cartella, poi sostituzione.
-        fd, tmp = tempfile.mkstemp(prefix=".codemap-", dir=path.parent)
+        fd, tmp = tempfile.mkstemp(prefix=".studycode-", dir=path.parent)
         try:
             with os.fdopen(fd, "wb") as fh:
                 fh.write(data)

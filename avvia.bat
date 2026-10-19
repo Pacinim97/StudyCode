@@ -1,13 +1,13 @@
 @echo off
-rem Avvia CodeMap. La prima volta crea l'ambiente virtuale; quando requirements.txt
+rem Avvia StudyCode. La prima volta crea l'ambiente virtuale; quando requirements.txt
 rem cambia (nuova milestone) installa le dipendenze nuove.
 setlocal
 cd /d "%~dp0"
 
-if not exist "codemap\__main__.py" (
-    echo Struttura non valida: manca la cartella "codemap" accanto a questo file.
+if not exist "studycode\__main__.py" (
+    echo Struttura non valida: manca la cartella "studycode" accanto a questo file.
     echo Estrai lo zip mantenendo le cartelle: qui devono esserci avvia.bat,
-    echo requirements.txt, tests\ e la cartella codemap\ con dentro app.py e ui\.
+    echo requirements.txt, tests\ e la cartella studycode\ con dentro app.py e ui\.
     pause
     exit /b 1
 )
@@ -36,12 +36,12 @@ if errorlevel 1 (
 )
 
 rem Controllo rapido: se il programma non si importa, mostra l'errore invece di chiudersi in silenzio.
-".venv\Scripts\python.exe" -c "import codemap.app, webview"
+".venv\Scripts\python.exe" -c "import studycode.app, webview"
 if errorlevel 1 (
     echo.
-    echo CodeMap non riesce ad avviarsi: l'errore e' qui sopra.
+    echo StudyCode non riesce ad avviarsi: l'errore e' qui sopra.
     pause
     exit /b 1
 )
 
-start "" ".venv\Scripts\pythonw.exe" -m codemap %*
+start "" ".venv\Scripts\pythonw.exe" -m studycode %*

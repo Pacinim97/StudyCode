@@ -1,12 +1,17 @@
-# CodeMap
+# StudyCode
 
 Esploratore di codice locale per studiare un progetto: il codice al centro,
-la struttura del progetto di lato e, dalla milestone M3, le relazioni tra le
-funzioni anche tra moduli diversi. Funziona offline, non usa la rete e non
-richiede privilegi di amministratore.
+la struttura del progetto di lato e, sotto, le relazioni tra le funzioni anche
+tra moduli diversi. Funziona offline, non usa la rete e non richiede privilegi
+di amministratore.
 
-Stato: **M2** (indice dei simboli Python, definizioni del nome sotto il cursore,
-salto alla definizione e ritorno). Base: M1 (cartella, albero, codice, lettura/modifica).
+Stato: **M3** (chi chiama una funzione e cosa chiama lei, catena dei chiamanti,
+evidenziazione nel codice e nell'albero). Base: M1 (cartella, albero, codice,
+lettura/modifica) e M2 (indice dei simboli Python, salto alla definizione).
+
+La cartella del progetto contiene `avvia.bat`, `README.md`, `requirements.txt`,
+`tests\` e la sottocartella `studycode\`, che è il programma vero e proprio
+(Python la cerca per nome quando parte con `python -m studycode`).
 
 ## Avvio su Windows 11
 
@@ -23,10 +28,10 @@ A mano, da terminale nella cartella del progetto:
 ```bat
 py -3.12 -m venv .venv
 .venv\Scripts\pip install -r requirements.txt
-.venv\Scripts\python -m codemap
+.venv\Scripts\python -m studycode
 ```
 
-`python -m codemap --debug` apre anche gli strumenti di sviluppo del browser
+`python -m studycode --debug` apre anche gli strumenti di sviluppo del browser
 integrato, utile per vedere gli errori dell'interfaccia.
 
 ## Cosa fa la M1
@@ -45,6 +50,7 @@ integrato, utile per vedere gli errori dell'interfaccia.
   con le frecce da tastiera sul bordo selezionato) e si nascondono con i
   pulsanti in alto. Dal menu ⚙ si sceglie albero a destra o a sinistra, tema
   (sistema, chiaro, scuro) e lingua (italiano, inglese). Tutto viene ricordato.
+
 ## Cosa aggiunge la M2
 
 - **Indice dei simboli Python**: all'apertura della cartella l'app analizza in
@@ -56,8 +62,8 @@ integrato, utile per vedere gli errori dell'interfaccia.
   attributi assegnati come `self.x` nei metodi; tutti gli import (anche
   relativi e con alias); tutte le chiamate, con la funzione che le contiene.
   Le variabili locali delle funzioni non entrano.
-- **Pannello Relazioni**: per il nome sotto il cursore mostra in quale funzione
-  o classe ti trovi, da dove è importato e dove è definito. Ogni definizione
+- **Scheda Definizioni** del pannello Relazioni: per il nome sotto il cursore
+  mostra in quale funzione o classe ti trovi, da dove è importato e dove è definito. Ogni definizione
   ha un'etichetta che dice quanto è affidabile il collegamento:
   - *è questa*: il cursore è sulla definizione stessa;
   - *importata*: la definizione sta nel modulo da cui il file la importa;
@@ -69,16 +75,46 @@ integrato, utile per vedere gli errori dell'interfaccia.
 Per vedere cosa ha capito l'indice senza aprire l'app:
 
 ```bat
-.venv\Scripts\python -m codemap.core.index C:\percorso\progetto --file app\main.py
+.venv\Scripts\python -m studycode.core.index C:\percorso\progetto --file app\main.py
 ```
 
 Prestazioni misurate: 10.000 righe in circa 0,15 secondi, 300.000 righe in
 circa 5 secondi con meno di 50 MB di memoria.
 
-Limiti noti (si affinano nelle prossime patch): `self.metodo()` e
-`oggetto.metodo()` vengono collegati per nome, senza conoscere il tipo
-dell'oggetto; nomi che arrivano da Python o da librerie esterne non hanno
-definizioni nel progetto.
+## Cosa aggiunge la M3
+
+- **Scheda Collegamenti** del pannello Relazioni. Al centro c'è una funzione,
+  scelta così: se il cursore è sul nome di una definizione, quella; se è su una
+  chiamata, la funzione chiamata; altrimenti la funzione in cui ti trovi (o il
+  codice del modulo). Sotto:
+  - **← Chi la chiama**: le funzioni che la chiamano, in qualsiasi modulo.
+    Il triangolo ▸ apre chi chiama a sua volta, e così via: è la catena degli
+    effetti di una modifica. Le ricorsioni vengono segnalate e non si ripetono.
+  - **Cosa chiama →**: le funzioni, i metodi e le classi che usa, con quante
+    volte; in fondo quelle di Python o di librerie esterne.
+  - Per un modulo: **Importato da** (quali file lo importano) e cosa chiama il
+    suo codice di primo livello.
+- **Clic** su una riga: a sinistra porta alla chiamata, a destra alla
+  definizione. `Alt+←` torna indietro.
+- **Evidenziazione**: nel codice aperto sono sottolineati la funzione e i punti
+  in cui viene chiamata; nell'albero le cartelle e i file collegati hanno ←
+  (contengono chiamanti) e → (contengono funzioni chiamate).
+- **Blocca**: tiene il pannello fermo su una funzione mentre giri nel codice.
+- **Affidabilità** di ogni collegamento:
+  - *certo*: lo dice il codice. Import (anche relativi, con alias o ripassati
+    da un `__init__.py`), funzioni dello stesso file o annidate,
+    `self.metodo()` e `cls(...)` nella classe o nelle classi base, `super()`,
+    `modulo.funzione()`, `Classe.metodo()`, `Classe(...).metodo()`, e variabili
+    di cui si conosce il tipo: `c = Carrello()` oppure `animale: Cane`;
+  - *probabile*: solo il nome coincide, per esempio `oggetto.metodo()` quando il
+    tipo di `oggetto` non si ricava dal codice. Vengono mostrati tutti i
+    candidati e si sceglie quale guardare;
+  - *esterna*: viene da Python o da una libreria fuori dal progetto;
+  - *sconosciuta*: non trovata (per esempio `self.lista.append(...)`).
+
+Prestazioni misurate sulla libreria standard di Python (300.000 righe, 56.000
+chiamate): tutte le chiamate risolte in circa 1 secondo, ogni aggiornamento del
+pannello in 2–40 millisecondi.
 
 ## Sicurezza
 
@@ -89,9 +125,10 @@ definizioni nel progetto.
 - Le scritture sono atomiche (file temporaneo e poi sostituzione) e non
   possono creare file nuovi.
 - File binari e file oltre i 2 MB non vengono aperti.
-- Nessuna risorsa esterna: Monaco e i font sono inclusi in `codemap/ui/vendor`,
+- Nessuna risorsa esterna: Monaco e i font sono inclusi in `studycode/ui/vendor`,
   e la pagina ha una Content-Security-Policy che blocca la rete.
-- Le impostazioni stanno in `%APPDATA%\CodeMap\settings.json`.
+- Le impostazioni stanno in `%APPDATA%\StudyCode\settings.json` (alla prima
+  apertura vengono recuperate quelle salvate dalle versioni chiamate CodeMap).
 
 ## Test
 
@@ -111,7 +148,7 @@ Controllo dell'interfaccia in un browser senza finestra, con il backend vero
 ## Struttura
 
 ```
-codemap/
+studycode/
 ├─ app.py            avvio della finestra (pywebview)
 ├─ api.py            funzioni chiamate dall'interfaccia
 ├─ settings.py       impostazioni utente
@@ -119,9 +156,10 @@ codemap/
 │  ├─ workspace.py   lettura e scrittura sicure dentro la cartella
 │  ├─ model.py       simboli, import, chiamate
 │  ├─ index.py       indice di progetto, ricerca, indicizzazione in background
+│  ├─ resolver.py    collega le chiamate alle definizioni (chi chiama, cosa chiama)
 │  └─ parsers/       un parser per linguaggio (python.py; gli altri con la M4)
 └─ ui/               index.html, app.css, app.js, i18n.js, vendor/
-tests/               pytest + controllo interfaccia + fixtures/py_demo
+tests/               pytest + controllo interfaccia + fixtures/ (py_demo, py_rel)
 ```
 
 ## Piano
@@ -130,15 +168,15 @@ tests/               pytest + controllo interfaccia + fixtures/py_demo
 |---|---|
 | M1 ✓ | cartella, albero, codice, lettura/modifica, temi, IT/EN |
 | M2 ✓ | parser e indice dei simboli per Python (tree-sitter), salto alla definizione |
+| M3 ✓ | collegamenti per Python: chi chiama e cosa chiama, catena dei chiamanti |
 | V1.1 | funzioni e classi dentro l'albero |
-| M3 | pannello Relazioni per Python: chiamanti e chiamati, salto al codice |
 | M4 | relazioni per Bash, JS/Node, Rust, Java |
 | M5 | stampa ed export PDF, `.exe` e installer |
 | V3 | integrazioni esterne; terminale integrato (xterm.js + pywinpty), pannello facoltativo spento di default |
 
 ## Licenze
 
-CodeMap: MIT (vedi `LICENSE`). tree-sitter e tree-sitter-python: MIT.
+StudyCode: MIT (vedi `LICENSE`). tree-sitter e tree-sitter-python: MIT.
 Monaco Editor: MIT
-(`codemap/ui/vendor/monaco/LICENSE`). IBM Plex: SIL Open Font License
-(`codemap/ui/vendor/fonts/OFL-LICENSE`).
+(`studycode/ui/vendor/monaco/LICENSE`). IBM Plex: SIL Open Font License
+(`studycode/ui/vendor/fonts/OFL-LICENSE`).

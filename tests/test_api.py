@@ -1,7 +1,7 @@
 import json
 
-from codemap.api import Api
-from codemap.settings import DEFAULTS, Settings, clean
+from studycode.api import Api
+from studycode.settings import DEFAULTS, Settings, clean
 
 
 def make_api(tmp_path, folder=None):

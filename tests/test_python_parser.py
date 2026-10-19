@@ -1,8 +1,8 @@
 import pytest
 
-from codemap.core.model import ATTRIBUTE, CLASS, FUNCTION, METHOD, VARIABLE
-from codemap.core.parsers import get_parser
-from codemap.core.parsers.python import module_name_for
+from studycode.core.model import ATTRIBUTE, CLASS, FUNCTION, METHOD, VARIABLE
+from studycode.core.parsers import get_parser
+from studycode.core.parsers.python import module_name_for
 
 SRC = '''"""Modulo."""
 import os, sys as s

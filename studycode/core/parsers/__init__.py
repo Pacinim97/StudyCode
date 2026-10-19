@@ -9,7 +9,7 @@ import importlib
 
 # identificativo del linguaggio (come in workspace.LANGUAGES) -> "modulo:Classe"
 _REGISTRY = {
-    "python": "codemap.core.parsers.python:PythonParser",
+    "python": "studycode.core.parsers.python:PythonParser",
 }
 _cache: dict = {}
 

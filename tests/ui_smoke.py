@@ -15,12 +15,12 @@ from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from codemap.api import Api  # noqa: E402
-from codemap.settings import Settings  # noqa: E402
+from studycode.api import Api  # noqa: E402
+from studycode.settings import Settings  # noqa: E402
 
 METHODS = ["get_settings", "save_settings", "choose_folder", "open_last_folder",
            "list_dir", "read_file", "set_edit_mode", "write_file",
-           "index_status", "lookup", "outline"]
+           "index_status", "lookup", "outline", "relations_at", "relations"]
 FIXTURE = ROOT / "tests" / "fixtures" / "py_demo"
 
 
@@ -49,7 +49,7 @@ def main(shots: Path) -> None:
     main_py = proj / "app" / "main.py"
     api = Api(Settings(tmp / "settings.json"), dialog=lambda start: str(proj))
 
-    port = serve(ROOT / "codemap" / "ui")
+    port = serve(ROOT / "studycode" / "ui")
     errors = []
     with sync_playwright() as p:
         browser = p.chromium.launch()
@@ -86,11 +86,32 @@ def main(shots: Path) -> None:
 
         call_line = line_of(main_py, "    saluta(nome)")
         cursor(call_line, 6)
+
+        # --- M3: collegamenti ----------------------------------------------
+        page.wait_for_selector("#col-in .rrow")
+        assert "def saluta(nome)" in page.text_content("#focus")
+        assert "main" in page.text_content("#col-in")                 # chi la chiama
+        assert "Saluto" in page.text_content("#col-out")              # cosa chiama
+        assert "probabile" not in page.text_content("#col-out")     # Saluto(nome).stampa() è certo
+        assert page.locator('.node.dir[data-path="app"] .rel-mark').count() == 1  # albero segnato
+        page.click("#col-in .rrow .tw")                               # chi chiama main?
+        page.wait_for_function("document.querySelectorAll('#col-in .rrow').length >= 2")
+        assert "app/main.py" in page.locator("#col-in .rrow").nth(1).text_content()  # codice di modulo
+        page.screenshot(path=str(shots / "2-collegamenti.png"))
+        cursor(line_of(main_py, "def main"), 6)                       # sulla definizione di main
+        page.wait_for_function("document.getElementById('focus').textContent.includes('def main()')")
+        page.click("#rel-pin")                                        # blocca su main
+        cursor(1, 1)
+        page.wait_for_timeout(400)
+        assert "def main()" in page.text_content("#focus")
+        page.click("#rel-pin")
+        page.click("#tab-defs")                                       # scheda Definizioni (M2)
+        cursor(call_line, 6)
         page.wait_for_selector(".def .match.import")
         first = page.locator(".def").first
         assert "app/servizi/saluti.py" in first.text_content()
         assert "main" in page.text_content("#rel-scope")
-        page.screenshot(path=str(shots / "2-relazioni.png"))
+        page.screenshot(path=str(shots / "3-definizioni.png"))
 
         first.click()                                        # salto alla definizione
         wait_path("app/servizi/saluti.py")
@@ -151,7 +172,9 @@ def main(shots: Path) -> None:
         page.select_option("#opt-side", "left")
         page.click(".brand")
         page.wait_for_function("document.getElementById('st-index').textContent.startsWith('Index:')")
-        page.screenshot(path=str(shots / "3-scuro-en-sinistra.png"))
+        page.click("#tab-links")
+        page.wait_for_selector("#col-in .rrow")
+        page.screenshot(path=str(shots / "4-scuro-en-sinistra.png"))
         assert page.text_content("#btn-open") == "Open folder"
         browser.close()
 

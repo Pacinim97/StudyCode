@@ -5,7 +5,7 @@ L'indice si costruisce in un thread separato (Indexer), così l'app resta usabil
 mentre lavora, e si aggiorna un file alla volta dopo ogni salvataggio.
 
 Uso da terminale, per vedere cosa ha capito l'indice di un progetto:
-    python -m codemap.core.index CARTELLA [--file percorso/relativo.py]
+    python -m studycode.core.index CARTELLA [--file percorso/relativo.py]
 """
 from __future__ import annotations
 
@@ -26,6 +26,8 @@ class ProjectIndex:
         self._lock = threading.RLock()
         self.files: dict[str, FileIndex] = {}
         self._by_name: dict[str, list[Symbol]] = defaultdict(list)
+        self._calls_by_name: dict[str, list] = defaultdict(list)
+        self.version = 0   # cresce a ogni modifica: chi tiene una cache la svuota
 
     # -- aggiornamento -----------------------------------------------------
     def set_file(self, fi: FileIndex) -> None:
@@ -34,27 +36,48 @@ class ProjectIndex:
             self.files[fi.path] = fi
             for sym in fi.symbols:
                 self._by_name[sym.name].append(sym)
+            for call in fi.calls:
+                if call.name:
+                    self._calls_by_name[call.name].append(call)
+            self.version += 1
 
     def remove_file(self, path: str) -> None:
         with self._lock:
             old = self.files.pop(path, None)
             if old is None:
                 return
-            for sym in old.symbols:
-                bucket = self._by_name.get(sym.name)
-                if bucket:
-                    bucket[:] = [s for s in bucket if s.path != path]
-                    if not bucket:
-                        del self._by_name[sym.name]
+            for table, items in ((self._by_name, old.symbols), (self._calls_by_name, old.calls)):
+                for name in {getattr(i, "name", None) for i in items}:
+                    bucket = table.get(name)
+                    if bucket:
+                        bucket[:] = [x for x in bucket if x.path != path]
+                        if not bucket:
+                            del table[name]
+            self.version += 1
 
     # -- domande -------------------------------------------------------------
     def file(self, path: str) -> FileIndex | None:
         with self._lock:
             return self.files.get(path)
 
+    def all_files(self) -> list[FileIndex]:
+        with self._lock:
+            return list(self.files.values())
+
     def definitions(self, name: str) -> list[Symbol]:
         with self._lock:
             return list(self._by_name.get(name, ()))
+
+    def calls_named(self, name: str) -> list:
+        with self._lock:
+            return list(self._calls_by_name.get(name, ()))
+
+    def symbol(self, symbol_id: str) -> Symbol | None:
+        path = symbol_id.split("::", 1)[0]
+        fi = self.file(path)
+        if fi is None:
+            return None
+        return next((s for s in fi.symbols if s.id == symbol_id), None)
 
     def scope_at(self, path: str, line: int, col: int) -> Symbol | None:
         """La funzione, il metodo o la classe più interna che contiene la posizione."""
@@ -202,7 +225,7 @@ class Indexer:
         with self._lock:
             self._status = {"state": "running", "done": 0, "total": 0, "failed": 0, "started": time.time()}
         self._thread = threading.Thread(target=self._run, args=(ws, self.index, self._cancel),
-                                        name="codemap-indexer", daemon=True)
+                                        name="studycode-indexer", daemon=True)
         self._thread.start()
 
     def wait(self, timeout: float | None = None) -> None:
@@ -273,7 +296,7 @@ def _main(argv: list[str] | None = None) -> None:
     import argparse
     import json
 
-    ap = argparse.ArgumentParser(description="Mostra cosa ha capito l'indice di CodeMap")
+    ap = argparse.ArgumentParser(description="Mostra cosa ha capito l'indice di StudyCode")
     ap.add_argument("folder")
     ap.add_argument("--file", help="elenca i simboli di un file (percorso relativo)")
     args = ap.parse_args(argv)

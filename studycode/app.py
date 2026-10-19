@@ -13,7 +13,7 @@ UI_DIR = Path(__file__).resolve().parent / "ui"
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(prog="codemap", description="Esploratore di codice locale")
+    parser = argparse.ArgumentParser(prog="studycode", description="Esploratore di codice locale")
     parser.add_argument("--debug", action="store_true", help="apre gli strumenti di sviluppo")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if args.debug else logging.WARNING)
@@ -34,7 +34,7 @@ def main(argv: list[str] | None = None) -> None:
     api = Api(settings, dialog=pick_folder)
     dark = settings.data.get("theme") == "dark"
     window = webview.create_window(
-        "CodeMap",
+        "StudyCode",
         url=str(UI_DIR / "index.html"),
         js_api=api,
         width=1320,
@@ -71,12 +71,12 @@ def run(argv: list[str] | None = None) -> None:
 
 
 def _show_error(text: str, log) -> None:
-    msg = "CodeMap non è riuscito ad avviarsi.\n\n" + text[-1500:]
+    msg = "StudyCode non è riuscito ad avviarsi.\n\n" + text[-1500:]
     if log is not None:
         msg += f"\n\nDettagli salvati in:\n{log}"
     if sys.platform == "win32":
         import ctypes
-        ctypes.windll.user32.MessageBoxW(None, msg, "CodeMap", 0x10)
+        ctypes.windll.user32.MessageBoxW(None, msg, "StudyCode", 0x10)
     else:
         print(msg, file=sys.stderr)
 

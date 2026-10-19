@@ -10,10 +10,11 @@ import functools
 import logging
 
 from .core.index import Indexer
+from .core.resolver import Resolver
 from .core.workspace import Workspace, WorkspaceError
 from .settings import Settings
 
-log = logging.getLogger("codemap")
+log = logging.getLogger("studycode")
 
 
 def _envelope(fn):
@@ -37,11 +38,22 @@ class Api:
         self._edit_mode = False
         self._dialog = dialog  # funzione che apre il selettore cartelle
         self._indexer = Indexer()
+        self._resolver: Resolver | None = None
 
     def _ws(self) -> Workspace:
         if self._workspace is None:
             raise WorkspaceError("no_folder")
         return self._workspace
+
+    def _rel_path(self, rel: str) -> str:
+        ws = self._ws()
+        return ws.relative(ws.resolve(rel))
+
+    def _res(self) -> Resolver:
+        # una nuova cartella crea un nuovo indice: il risolutore lo segue
+        if self._resolver is None or self._resolver.ix is not self._indexer.index:
+            self._resolver = Resolver(self._indexer.index)
+        return self._resolver
 
     # -- impostazioni -------------------------------------------------------
     @_envelope
@@ -120,6 +132,25 @@ class Api:
         if not isinstance(word, str) or len(word) > 200:
             raise WorkspaceError("bad_request")
         return self._indexer.index.lookup(path, word, int(line), int(col))
+
+    @_envelope
+    def relations_at(self, rel: str, line: int, col: int) -> dict:
+        """Collegamenti per la posizione del cursore (definizione, chiamata o funzione corrente)."""
+        return self._res().relations_at(self._rel_path(rel), int(line), int(col))
+
+    @_envelope
+    def relations(self, symbol_id: str) -> dict:
+        """Collegamenti di un simbolo preciso (per esempio per espandere la catena dei chiamanti)."""
+        if not isinstance(symbol_id, str) or "::" not in symbol_id or len(symbol_id) > 1000:
+            raise WorkspaceError("bad_request")
+        path_part, qual = symbol_id.split("::", 1)
+        path = self._rel_path(path_part)
+        if not qual:
+            return self._res().relations(None, path)
+        sym = self._indexer.index.symbol(f"{path}::{qual}")
+        if sym is None:
+            raise WorkspaceError("not_found", symbol_id)
+        return self._res().relations(sym, path)
 
     @_envelope
     def outline(self, rel: str) -> list:

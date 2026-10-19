@@ -5,12 +5,12 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <!-- Nessuna risorsa esterna: tutto è nella cartella vendor, l'app funziona offline. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; worker-src 'self' blob:; connect-src 'self'">
-<title>CodeMap</title>
+<title>StudyCode</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
 <header class="topbar">
-  <div class="brand">CodeMap</div>
+  <div class="brand">StudyCode</div>
   <div class="crumb" id="crumb" aria-live="polite"></div>
   <div class="tools">
     <button type="button" id="btn-open" class="btn primary" data-i18n="open_folder">Apri cartella</button>
@@ -54,13 +54,36 @@
     </div>
     <div class="splitter h" id="split-rel" role="separator" aria-orientation="horizontal" tabindex="0"></div>
     <section class="pane-rel" id="pane-rel">
-      <h2 class="pane-title" data-i18n="relations_title">Relazioni</h2>
-      <div class="rel-body" id="rel-body">
+      <div class="pane-title rel-titlebar">
+        <h2 data-i18n="relations_title">Relazioni</h2>
+        <div class="rel-tabs" role="tablist">
+          <button type="button" role="tab" id="tab-links" class="rel-tab on" aria-selected="true" aria-controls="rel-links" data-i18n="tab_links">Collegamenti</button>
+          <button type="button" role="tab" id="tab-defs" class="rel-tab" aria-selected="false" aria-controls="rel-body" data-i18n="tab_defs">Definizioni</button>
+        </div>
+        <button type="button" id="rel-pin" class="chip pin" aria-pressed="false" data-i18n="pin">Blocca</button>
+      </div>
+
+      <div class="links" id="rel-links" role="tabpanel" aria-labelledby="tab-links">
+        <div class="focus" id="focus"></div>
+        <div class="cols" id="cols">
+          <section class="col" aria-labelledby="col-in-title">
+            <h3 id="col-in-title" class="col-title"></h3>
+            <div class="col-list" id="col-in" role="tree"></div>
+          </section>
+          <section class="col" aria-labelledby="col-out-title">
+            <h3 id="col-out-title" class="col-title"></h3>
+            <div class="col-list" id="col-out" role="list"></div>
+          </section>
+        </div>
+        <p class="muted links-note" id="links-note"></p>
+      </div>
+
+      <div class="rel-body" id="rel-body" role="tabpanel" aria-labelledby="tab-defs" hidden>
         <p class="rel-head"><span data-i18n="relations_cursor">Simbolo sotto il cursore</span>: <code id="rel-symbol">—</code><span id="rel-scope" class="muted"></span></p>
         <div id="rel-imports" class="rel-imports"></div>
         <div id="rel-defs" class="rel-defs" role="list"></div>
         <p id="rel-note" class="muted rel-note"></p>
-        <p class="muted rel-hint"><span data-i18n="relations_m3"></span> <span data-i18n="f12_hint"></span></p>
+        <p class="muted rel-hint"><span data-i18n="f12_hint"></span></p>
       </div>
     </section>
   </section>

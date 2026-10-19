@@ -77,6 +77,20 @@ class Call:
 
 
 @dataclass
+class Assign:
+    """Indizio sul tipo di una variabile: `c = Carrello()` oppure `animale: Cane`."""
+    path: str
+    line: int
+    scope: str            # qualname della funzione; "" = modulo
+    name: str             # nome della variabile
+    value: str            # espressione chiamata ("Carrello") o annotazione ("Cane")
+    kind: str             # "call" | "annotation"
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+@dataclass
 class FileIndex:
     path: str
     language: str
@@ -84,7 +98,8 @@ class FileIndex:
     symbols: list[Symbol] = field(default_factory=list)
     imports: list[Import] = field(default_factory=list)
     calls: list[Call] = field(default_factory=list)
-    errors: int = 0                    # parti di codice che il parser non ha capito
+    assigns: list[Assign] = field(default_factory=list)
+    errors: int = 0                   # parti di codice che il parser non ha capito
     lines: int = 0
     mtime_ns: int = 0
     size: int = 0
