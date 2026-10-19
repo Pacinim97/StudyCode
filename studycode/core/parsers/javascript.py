@@ -38,6 +38,7 @@ Map Set WeakMap WeakSet Symbol RegExp BigInt Intl Reflect Proxy parseInt parseFl
 setTimeout setInterval clearTimeout clearInterval setImmediate queueMicrotask structuredClone
 require module exports process Buffer global globalThis window document navigator location fetch
 undefined NaN Infinity arguments encodeURIComponent decodeURIComponent encodeURI decodeURI
+eval Function atob btoa escape unescape XMLHttpRequest WebSocket EventSource Worker
 """.split())
 
 

@@ -19,6 +19,7 @@
       <button type="button" id="mode-edit" class="seg-btn" aria-pressed="false" data-i18n="mode_edit">Modifica</button>
     </div>
     <button type="button" id="btn-save" class="btn" data-i18n="save" hidden>Salva</button>
+    <button type="button" id="btn-analysis" class="chip analysis" aria-pressed="false" data-i18n="analysis" data-i18n-title="analysis_hint">Analisi</button>
     <span class="sep" aria-hidden="true"></span>
     <button type="button" id="toggle-tree" class="chip on" aria-pressed="true" data-i18n="panel_tree">Albero</button>
     <button type="button" id="toggle-rel" class="chip on" aria-pressed="true" data-i18n="panel_relations">Relazioni</button>
@@ -59,6 +60,7 @@
         <div class="rel-tabs" role="tablist">
           <button type="button" role="tab" id="tab-links" class="rel-tab on" aria-selected="true" aria-controls="rel-links" data-i18n="tab_links">Collegamenti</button>
           <button type="button" role="tab" id="tab-defs" class="rel-tab" aria-selected="false" aria-controls="rel-body" data-i18n="tab_defs">Definizioni</button>
+          <button type="button" role="tab" id="tab-risks" class="rel-tab" aria-selected="false" aria-controls="rel-risks"><span data-i18n="tab_risks">Punti sensibili</span> <span id="risks-count" class="count"></span></button>
         </div>
         <button type="button" id="rel-pin" class="chip pin" aria-pressed="false" data-i18n="pin">Blocca</button>
       </div>
@@ -84,6 +86,12 @@
         <div id="rel-defs" class="rel-defs" role="list"></div>
         <p id="rel-note" class="muted rel-note"></p>
         <p class="muted rel-hint"><span data-i18n="f12_hint"></span></p>
+      </div>
+
+      <div class="risks" id="rel-risks" role="tabpanel" aria-labelledby="tab-risks" hidden>
+        <div class="risk-cats" id="risk-cats" role="group"></div>
+        <div class="risk-list" id="risk-list" role="list"></div>
+        <p class="muted links-note" id="risk-note" data-i18n="risks_note"></p>
       </div>
     </section>
   </section>

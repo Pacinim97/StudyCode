@@ -295,6 +295,17 @@ class Indexer:
         return out
 
 
+MAX_LINE_FOR_INDEX = 3000
+
+
+def is_generated(rel: str, text: str) -> bool:
+    """File minificati o generati (es. vendor/*.min.js, bundle): righe lunghissime."""
+    name = rel.rsplit("/", 1)[-1].lower()
+    if name.endswith((".min.js", ".min.mjs", ".bundle.js")):
+        return True
+    return any(len(line) > MAX_LINE_FOR_INDEX for line in text.split("\n", 2000)[:2000])
+
+
 def parse_file(ws: Workspace, rel: str) -> FileIndex | None:
     parser = get_parser(language_for(rel.rsplit("/", 1)[-1]))
     if parser is None:
@@ -303,6 +314,8 @@ def parse_file(ws: Workspace, rel: str) -> FileIndex | None:
     if src is None:
         return None
     text, mtime_ns, size = src
+    if is_generated(rel, text):
+        return None  # minificato o generato: si può leggere, ma non è codice da studiare
     fi = parser.parse(text, rel)
     fi.mtime_ns, fi.size = mtime_ns, size
     return fi

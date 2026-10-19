@@ -228,6 +228,9 @@ class Resolver:
                 if imp.bound == head and imp.kind == "import" and not rest:  # ns.f() / mod.f()
                     target = self.js_target(fi, imp.module)
                     return ("project", target) if target is not None else ("external", imp.module)
+                if imp.bound == head and imp.kind == "from" and imp.name == "default" and not rest \
+                        and self.js_target(fi, imp.module) is None:  # import fs from 'fs'
+                    return ("external", imp.module)
             return None
         for imp in fi.imports:
             if imp.bound != head or not _visible(imp.scope, scope):

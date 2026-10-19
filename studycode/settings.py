@@ -16,6 +16,7 @@ DEFAULTS: dict = {
     "show_relations": True,
     "font_size": 14,
     "last_folder": None,
+    "analysis_mode": False,   # sola lettura forzata, per studiare codice sospetto
 }
 
 _CHOICES = {
@@ -53,7 +54,7 @@ def clean(data: dict) -> dict:
             if isinstance(value, (int, float)) and not isinstance(value, bool):
                 lo, hi = _RANGES[key]
                 out[key] = int(min(max(value, lo), hi))
-        elif key in ("show_tree", "show_relations"):
+        elif key in ("show_tree", "show_relations", "analysis_mode"):
             if isinstance(value, bool):
                 out[key] = value
         elif key == "last_folder":

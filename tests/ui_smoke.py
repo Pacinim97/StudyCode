@@ -21,7 +21,8 @@ from studycode.settings import Settings  # noqa: E402
 METHODS = ["get_settings", "save_settings", "choose_folder", "open_last_folder",
            "list_dir", "read_file", "set_edit_mode", "write_file",
            "index_status", "lookup", "outline", "relations_at", "relations",
-           "annotations", "annotate", "remove_annotation", "search_symbols"]
+           "annotations", "annotate", "remove_annotation", "search_symbols",
+           "set_analysis_mode", "sensitive_points"]
 FIXTURE = ROOT / "tests" / "fixtures" / "py_demo"
 
 
@@ -48,6 +49,7 @@ def main(shots: Path) -> None:
     shutil.copytree(FIXTURE, proj)
     shutil.copytree(ROOT / "tests" / "fixtures" / "js_ponte", proj / "js")  # l'esempio A -> B -> C
     shutil.copytree(ROOT / "tests" / "fixtures" / "py_oggetti", proj / "ogg")  # oggetti, dinamiche
+    shutil.copytree(ROOT / "tests" / "fixtures" / "py_sensibili", proj / "sens")  # punti sensibili
     (proj / "run.sh").write_text("#!/bin/bash\npython3 -m app.main\n", encoding="utf-8")
     main_py = proj / "app" / "main.py"
     api = Api(Settings(tmp / "settings.json"), dialog=lambda start: str(proj))
@@ -82,7 +84,7 @@ def main(shots: Path) -> None:
         # --- M2: indice ----------------------------------------------------
         page.click("#btn-open-2")
         page.wait_for_function("document.getElementById('st-index').textContent.startsWith('Indice:')")
-        assert "11 file" in page.text_content("#st-index"), page.text_content("#st-index")
+        assert "12 file" in page.text_content("#st-index"), page.text_content("#st-index")
         page.click('.node.dir[data-path="app"]')
         page.click('.node.file[data-path="app/main.py"]')
         wait_path("app/main.py")
@@ -207,6 +209,35 @@ def main(shots: Path) -> None:
         page.click('[data-choice="discard"]')
         wait_path("run.sh")
         assert "altro" not in main_py.read_text(encoding="utf-8")
+
+        # --- modalità analisi e punti sensibili ----------------------------
+        page.click("#mode-edit")
+        page.click("#btn-analysis")                          # forza la sola lettura
+        page.wait_for_function("document.getElementById('tab-risks').getAttribute('aria-selected') === 'true'")
+        page.wait_for_selector("#risk-list .rrow")
+        assert page.is_disabled("#mode-edit") and page.is_hidden("#btn-save")
+        assert "Analisi" in page.text_content("#st-mode")
+        assert "subprocess.run" in page.text_content("#risk-list")
+        page.screenshot(path=str(shots / "5-punti-sensibili.png"))
+        page.click("#risk-cats .risk-chip.rete")              # filtro per categoria
+        assert "subprocess" not in page.text_content("#risk-list")
+        page.click("#risk-cats .risk-chip.rete")
+        page.locator("#risk-list .rrow", has_text="subprocess.run").click()   # -> catena della funzione
+        wait_path("sens/agente.py")
+        page.wait_for_function("document.getElementById('focus').textContent.includes('esegui')")
+        assert page.get_attribute("#rel-pin", "aria-pressed") == "true"
+        page.wait_for_selector("#col-in .rrow")               # chi chiama esegui (Prima)
+        page.screenshot(path=str(shots / "5b-catena-sensibile.png"))
+        sens = proj / "sens" / "agente.py"
+        before = sens.read_bytes()
+        cursor(1, 1)
+        page.keyboard.type("XYZ")
+        assert sens.read_bytes() == before
+        assert api.set_edit_mode(True)["error"] == "analysis_mode"
+        page.click("#btn-analysis")
+        assert page.is_enabled("#mode-edit")
+        page.click("#rel-pin")
+        page.click("#tab-defs")
 
         # --- tema, lingua, lato dell'albero ---------------------------------
         page.click('.node.file[data-path="app/main.py"]')

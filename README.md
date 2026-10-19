@@ -194,6 +194,33 @@ chiamate e 53.000 riferimenti) indicizzata in circa 6 secondi; codice di npm
 (14.000 righe JS) in 0,3 secondi; ogni aggiornamento del pannello in pochi
 millisecondi.
 
+## Modalità analisi (M3.4)
+
+Pulsante **Analisi** nella barra in alto. Serve per studiare codice di cui non
+ti fidi (per esempio un campione sospetto dentro una macchina virtuale).
+
+- **Sola lettura bloccata**: Modifica è disattivata e il backend Python rifiuta
+  salvataggi e annotazioni; nella cartella del progetto non viene scritto nulla,
+  nemmeno `.studycode/`. Resta attiva anche alla riapertura dell'app, finché non
+  la spegni dallo stesso pulsante.
+- **Scheda Punti sensibili** nel pannello Relazioni (disponibile anche fuori
+  dalla modalità analisi): chiamate a funzioni potenzialmente pericolose, divise
+  in *esecuzione* (subprocess, os.system, eval/exec, child_process), *dinamica*
+  (getattr, `obj[nome]()`), *offuscamento* (base64, atob, marshal, zlib), *rete*
+  (socket, urllib, requests, fetch), *file* (apertura, scrittura, cancellazione)
+  e *crittografia*. I nomi vengono riconosciuti dopo aver seguito import e alias
+  (`from subprocess import run as r` → `subprocess.run`).
+- Clic su una riga: salta al punto, blocca il pannello sulla funzione che lo
+  contiene e mostra la catena **Prima → funzione → Dopo**, cioè da dove arrivano
+  i dati e dove va il risultato. Con ▸ la catena si segue nei moduli.
+
+Limiti: è un'analisi statica per nomi, **non un antivirus**. Un elenco vuoto
+non vuol dire codice sicuro: codice offuscato bene, stringhe costruite a pezzi o
+binari sfuggono. StudyCode legge il codice e non lo esegue mai, ma il malware può
+colpire chi lo apre con altri programmi: lavora comunque in una VM isolata, senza
+rete e senza cartelle condivise. I file minimizzati (`.min.js`, bundle, righe
+oltre 3000 caratteri) vengono saltati dall'indice.
+
 ## Sicurezza
 
 - L'app legge solo dentro la cartella scelta: percorsi con `..`, percorsi
@@ -237,6 +264,8 @@ studycode/
 │  ├─ model.py       simboli, import, chiamate
 │  ├─ index.py       indice di progetto, ricerca, indicizzazione in background
 │  ├─ resolver.py    collega le chiamate alle definizioni (chi chiama, cosa chiama)
+│  ├─ sensitive.py   punti sensibili (esecuzione, rete, offuscamento…)
+│  ├─ annotations.py annotazioni in .studycode/annotazioni.json
 │  └─ parsers/       un parser per linguaggio (python.py, javascript.py)
 └─ ui/               index.html, app.css, app.js, i18n.js, vendor/
 tests/               pytest + controllo interfaccia + fixtures/ (py_*, js_*, miopacchetto)
@@ -252,10 +281,14 @@ tests/               pytest + controllo interfaccia + fixtures/ (py_*, js_*, mio
 | V1.1 | funzioni e classi dentro l'albero |
 | M3.2 ✓ | funzioni dentro oggetti, chiamate dinamiche, decoratori, annotazioni |
 | M3.3 ✓ | tipi dedotti da return, annotazioni, attributi e catene di chiamate |
+| M3.4 ✓ | modalità analisi (sola lettura bloccata) e punti sensibili con catena Prima/Dopo |
+| M3.5 | vista di flusso, spenta di default (pulsante in alto): da un punto di ingresso, la sequenza ordinata dei passi disegnata su corsie, una per pacchetto/modulo, più il riepilogo pacchetto → pacchetto con il numero di passaggi. Ordine statico: rami (if, cicli) e chiamate dinamiche segnati come tali |
 | M4 | relazioni per Bash, Rust, Java, TypeScript (JavaScript anticipato in M3) |
 | M5 | stampa ed export PDF, `.exe` e installer |
-| V2 | analisi a runtime: chiamate reali registrate eseguendo programma o test (archi *osservati*) |
-| V3 | integrazioni esterne; terminale integrato (xterm.js + pywinpty), pannello facoltativo spento di default |
+| V2 | analisi a runtime **facoltativa, spenta di default**: si attiva solo per scelta dell'utente, a progetto già caricato, e registra le chiamate reali eseguendo programma o test (archi *osservati*). Mai disponibile in modalità analisi senza conferma esplicita |
+| V2 | pannello librerie, spento di default e riducibile: per ogni libreria importata mostra le funzioni *usate qui* (offline) e quelle *disponibili*, con le categorie sensibili evidenziate. Prima legge la libreria installata nel progetto senza eseguirla; la rete serve solo per ciò che manca e solo a questo modulo: JSON da un elenco fisso di fonti ufficiali (PyPI, npm, crates.io/docs.rs, Maven Central, docs.python.org), HTTPS, niente cookie né redirect esterni, nessuna pagina web caricata nell'app, escono solo nome e versione della libreria, risultati in cache. In modalità analisi resta bloccato finché non lo confermi esplicitamente |
+| V2 | vista di flusso con l'ordine *osservato* durante l'analisi a runtime, sovrapposto a quello statico |
+| V3 | altre integrazioni esterne; terminale integrato (xterm.js + pywinpty), pannello facoltativo spento di default |
 
 ## Licenze
 

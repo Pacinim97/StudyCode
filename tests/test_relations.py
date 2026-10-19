@@ -344,3 +344,70 @@ def test_recursive_returns_do_not_loop(tmp_path):
     r = Resolver(indexer.index)
     call = next(c for c in indexer.index.file("r.py").calls if c.text == "x.m")
     assert r.resolve(call).confidence in (UNKNOWN, PROBABLE)
+
+
+# --- modalità analisi e punti sensibili ------------------------------------------------
+
+def test_sensitive_points_python_and_js():
+    from studycode.core import sensitive
+    _, r = _built("py_sensibili")
+    out = sensitive.scan(r)
+    found = {(it["category"], it["label"], it["node"]["qualname"]) for it in out["items"]}
+    assert found == {
+        ("esecuzione", "subprocess.run", "esegui"), ("esecuzione", "exec", "avvia"),
+        ("esecuzione", "os.system", "avvia"), ("dinamica", 'getattr(os, "remove")', "avvia"),
+        ("offuscamento", "base64.b64decode", "decodifica"), ("rete", "urllib.request.urlopen", "scarica"),
+        ("rete", "socket.socket", "avvia"), ("file", "open", "avvia")}
+    assert out["items"][0]["category"] == "esecuzione"              # prima le categorie più gravi
+    _, rj = _built("js_sensibili")
+    js = {(it["category"], it["label"]) for it in sensitive.scan(rj)["items"]}
+    assert js == {("esecuzione", "child_process.exec"), ("esecuzione", "eval"), ("offuscamento", "atob"),
+                  ("rete", "fetch"), ("file", "fs.writeFileSync")}
+    _, rd = _built("py_demo")
+    assert sensitive.scan(rd)["items"] == []                         # progetto innocuo: niente
+
+
+@pytest.mark.parametrize("label,lang,expected", [
+    ("ctypes.POINTER", "python", None), ("ctypes.CDLL", "python", "esecuzione"),
+    ("(function(t){t[0]=1})", "javascript", None), ("require('x')", "javascript", None),
+    ("node:fs/promises.rm", "javascript", "file"), ("os.path.join", "python", None),
+])
+def test_sensitive_rules(label, lang, expected):
+    from studycode.core.sensitive import classify
+    conf = "dynamic" if label.startswith(("(", "require")) else "external"
+    assert classify(label, lang, conf) == expected
+
+
+def test_analysis_mode_blocks_every_write(tmp_path):
+    import shutil
+    from studycode.api import Api
+    from studycode.settings import Settings
+    proj = tmp_path / "p"
+    shutil.copytree(Path(__file__).parent / "fixtures" / "py_sensibili", proj)
+    api = Api(Settings(tmp_path / "s.json"), dialog=lambda start: str(proj))
+    api.choose_folder()
+    api._indexer.wait(10)
+    api.set_edit_mode(True)
+    assert api.set_analysis_mode(True)["data"] is True
+    original = (proj / "agente.py").read_bytes()
+    f = api.read_file("agente.py")["data"]
+    assert api.set_edit_mode(True)["error"] == "analysis_mode"
+    assert api.write_file("agente.py", "x = 1\n", f["mtime_ns"])["error"] == "analysis_mode"
+    assert api.annotate("agente.py", 26, 5, "avvia", 'getattr(os, "remove")', "agente.py::innocua")["error"] == "analysis_mode"
+    assert (proj / "agente.py").read_bytes() == original and not (proj / ".studycode").exists()
+    assert api.save_settings({"analysis_mode": False})["data"]["analysis_mode"] is True  # non si spegne di nascosto
+    assert len(api.sensitive_points()["data"]["items"]) == 8          # l'analisi funziona
+    api2 = Api(Settings(tmp_path / "s.json"))                         # resta attiva al riavvio
+    assert api2.get_settings()["data"]["analysis_mode"] is True
+    api.set_analysis_mode(False)
+    assert api.set_edit_mode(True)["ok"]
+
+
+def test_minified_files_are_not_indexed(tmp_path):
+    (tmp_path / "app.js").write_text("export function a() { return 1; }\n", encoding="utf-8")
+    (tmp_path / "lib.min.js").write_text("function b(){return 2}\n", encoding="utf-8")
+    (tmp_path / "bundle.js").write_text("var x=" + "1+" * 2000 + "1;\n", encoding="utf-8")
+    indexer = Indexer()
+    indexer.start(Workspace(tmp_path))
+    indexer.wait(10)
+    assert sorted(f.path for f in indexer.index.all_files()) == ["app.js"]

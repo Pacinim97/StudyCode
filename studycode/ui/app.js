@@ -23,6 +23,8 @@ const state = {
   relTab: "links",   // scheda attiva del pannello: links | defs
   pinned: false,     // pannello bloccato sulla funzione attuale
   relDecos: null,    // evidenziazioni dei collegamenti nel codice
+  risks: null,       // punti sensibili del progetto {categories, items, truncated}
+  riskFilter: null,  // categoria selezionata; null = tutte
 };
 
 // ---------- ponte con Python ----------
@@ -48,6 +50,8 @@ function applyTexts() {
   document.documentElement.lang = state.settings.lang;
   document.querySelectorAll("[data-i18n]").forEach((el) => { el.textContent = t(el.dataset.i18n); });
   document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => { el.placeholder = t(el.dataset.i18nPlaceholder); });
+  document.querySelectorAll("[data-i18n-title]").forEach((el) => { el.title = t(el.dataset.i18nTitle); });
+  renderRisks();
   $("mode").setAttribute("aria-label", t("mode_label"));
   if (!state.file) $("filebar-path").textContent = t("no_file");
   renderSymbol();
@@ -227,6 +231,10 @@ async function openFolder(info) {
   state.history = [];
   updateBack();
   state.index = null;
+  state.risks = null;
+  state.riskFilter = null;
+  renderRisks();
+  if (state.settings.analysis_mode) setRelTab("risks");
   pollIndex();
   await renderDir($("tree"), "", 0);
   updateStatus();
@@ -328,6 +336,7 @@ function confirmLeave() {
 
 // ---------- lettura / modifica ----------
 async function setEdit(on, silent) {
+  if (on && state.settings.analysis_mode) { toast(t("err_analysis_mode"), true); return; }
   if (!on && state.edit && !(await confirmLeave())) return;
   try { await call("set_edit_mode", on); } catch (e) { showError(e); return; }
   state.edit = on;
@@ -345,8 +354,9 @@ async function setEdit(on, silent) {
 // ---------- barra di stato e pannello relazioni ----------
 function updateStatus(pos) {
   const st = $("st-mode");
-  st.textContent = state.edit ? t("mode_edit") : t("mode_read");
-  st.className = state.edit ? "edit" : "";
+  const analysis = !!state.settings?.analysis_mode;
+  st.textContent = analysis ? t("mode_analysis") : state.edit ? t("mode_edit") : t("mode_read");
+  st.className = analysis ? "analysis" : state.edit ? "edit" : "";
   $("st-lang").textContent = state.file ? state.file.language : "";
   $("st-lines").textContent = state.file ? `${state.editor?.getModel()?.getLineCount() ?? state.file.lines} ${t("status_lines")}` : "";
   $("st-enc").textContent = state.file ? state.file.encoding.toUpperCase() : "";
@@ -801,13 +811,110 @@ function markRelations() {
 
 function setRelTab(tab) {
   state.relTab = tab;
-  for (const [id, name] of [["tab-links", "links"], ["tab-defs", "defs"]]) {
+  for (const [id, name] of [["tab-links", "links"], ["tab-defs", "defs"], ["tab-risks", "risks"]]) {
     $(id).classList.toggle("on", tab === name);
     $(id).setAttribute("aria-selected", String(tab === name));
   }
   $("rel-links").hidden = tab !== "links";
   $("rel-body").hidden = tab !== "defs";
+  $("rel-risks").hidden = tab !== "risks";
+  $("rel-pin").hidden = tab === "risks";
   if (tab === "defs") runLookup();
+  if (tab === "risks" && !state.risks) runRisks();
+}
+
+// ---------- modalità analisi e punti sensibili ----------
+// Analisi: il progetto non si può modificare (lo impone anche Python). Serve per studiare
+// codice di cui non ci si fida: StudyCode lo legge soltanto, non lo esegue mai.
+async function setAnalysis(on) {
+  if (on && state.edit) {
+    if (!(await confirmLeave())) return;
+  }
+  try { await call("set_analysis_mode", on); } catch (e) { showError(e); return; }
+  state.settings.analysis_mode = on;
+  if (on && state.edit) {
+    state.edit = false;
+    state.editor?.updateOptions({ readOnly: true });
+  }
+  applyAnalysis();
+  toast(on ? t("analysis_on") : t("analysis_off"));
+  if (on && state.folder) setRelTab("risks");
+}
+function applyAnalysis() {
+  const on = !!state.settings.analysis_mode;
+  document.body.classList.toggle("analysis", on);
+  $("btn-analysis").classList.toggle("on", on);
+  $("btn-analysis").setAttribute("aria-pressed", String(on));
+  $("mode-edit").disabled = on;
+  $("mode-read").classList.toggle("on", !state.edit);
+  $("mode-edit").classList.toggle("on", state.edit);
+  $("mode-read").setAttribute("aria-pressed", String(!state.edit));
+  $("mode-edit").setAttribute("aria-pressed", String(state.edit));
+  $("btn-save").hidden = !state.edit;
+  updateStatus();
+  renderRelations();
+}
+async function runRisks() {
+  if (!state.folder) return;
+  try { state.risks = await call("sensitive_points"); } catch (e) { state.risks = null; return; }
+  renderRisks();
+}
+function renderRisks() {
+  const R = state.risks;
+  const cats = $("risk-cats"), list = $("risk-list");
+  cats.textContent = ""; list.textContent = "";
+  const total = R ? R.items.length : 0;
+  $("risks-count").textContent = R ? String(total) + (R.truncated ? "+" : "") : "";
+  $("risks-count").classList.toggle("hot", total > 0);
+  if (!R) return;
+  if (state.riskFilter && !R.items.some((x) => x.category === state.riskFilter)) state.riskFilter = null;
+  const all = el("button", "chip" + (state.riskFilter ? "" : " on"), `${t("risk_all")} ${total}`);
+  all.type = "button";
+  all.addEventListener("click", () => { state.riskFilter = null; renderRisks(); });
+  cats.append(all);
+  for (const c of R.categories) {
+    if (!c.count) continue;
+    const b = el("button", `chip risk-chip ${c.id}` + (state.riskFilter === c.id ? " on" : ""), `${t("risk_" + c.id)} ${c.count}`);
+    b.type = "button";
+    b.title = t("risk_" + c.id + "_hint");
+    b.addEventListener("click", () => { state.riskFilter = state.riskFilter === c.id ? null : c.id; renderRisks(); });
+    cats.append(b);
+  }
+  const items = R.items.filter((x) => !state.riskFilter || x.category === state.riskFilter);
+  if (!items.length) {
+    list.append(el("p", "muted empty", state.index?.state === "running" ? t("risks_wait") : t("risks_none")));
+    return;
+  }
+  for (const it of items.slice(0, 500)) {
+    const row = el("button", "rrow risk");
+    row.type = "button";
+    row.setAttribute("role", "listitem");
+    row.append(el("span", "tw"), el("span", `rel risk-chip ${it.category}`, t("risk_" + it.category)));
+    const main = el("span", "main");
+    main.append(el("span", "nm", it.label));
+    const n = it.node;
+    main.append(el("span", "mod", n.kind === "module" ? t("risk_module_level") : `${t("risk_in")} ${n.qualname}`));
+    row.append(main);
+    const meta = el("span", "meta");
+    meta.append(el("span", "", `${it.site.path}:${it.site.line}`));
+    row.append(meta);
+    row.title = t("risk_open_hint");
+    row.addEventListener("click", () => openRisk(it));
+    list.append(row);
+  }
+  if (items.length > 500) list.append(el("p", "muted empty", t("risks_more", { n: items.length - 500 })));
+}
+// Dal punto sensibile alla catena: chi ha creato/chiama la funzione che lo contiene (Prima)
+// e dove finisce il suo risultato (Dopo).
+async function openRisk(it) {
+  await goTo(it.site.path, it.site.line, it.site.col, it.site.end_col - it.site.col);
+  if (state.file?.path !== it.site.path) return;
+  state.pinned = true;
+  $("rel-pin").classList.add("on");
+  $("rel-pin").setAttribute("aria-pressed", "true");
+  state.relSeq++;
+  setRelTab("links");
+  await showRelationsOf(it.node.id);
 }
 function setPinned(on) {
   state.pinned = on;
@@ -829,6 +936,7 @@ async function pollIndex() {
   else if (wasRunning || state.file) {  // ora i risultati sono completi
     runLookup();
     runRelations(true);
+    if (state.relTab === "risks" || state.settings.analysis_mode || state.risks) runRisks();
   }
 }
 function renderIndex() {
@@ -912,6 +1020,8 @@ async function init() {
   $("btn-back").addEventListener("click", goBack);
   $("tab-links").addEventListener("click", () => setRelTab("links"));
   $("tab-defs").addEventListener("click", () => setRelTab("defs"));
+  $("tab-risks").addEventListener("click", () => setRelTab("risks"));
+  $("btn-analysis").addEventListener("click", () => setAnalysis(!state.settings.analysis_mode));
   $("rel-pin").addEventListener("click", () => setPinned(!state.pinned));
   $("picker-cancel").addEventListener("click", closePicker);
   $("picker-save").addEventListener("click", savePicker);
@@ -943,7 +1053,7 @@ async function init() {
     $("last-path").textContent = state.settings.last_folder;
     $("last-folder").hidden = false;
   }
-  updateStatus();
+  applyAnalysis();
 }
 
 let started = false;

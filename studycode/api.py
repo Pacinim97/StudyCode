@@ -11,6 +11,7 @@ import logging
 
 from .core import annotations as ann_store
 from .core.index import Indexer
+from .core import sensitive
 from .core.resolver import Resolver
 from .core.workspace import Workspace, WorkspaceError
 from .settings import Settings
@@ -41,6 +42,16 @@ class Api:
         self._indexer = Indexer()
         self._resolver: Resolver | None = None
 
+    def _analysis(self) -> bool:
+        return bool(self._settings.data.get("analysis_mode"))
+
+    def _writable(self) -> None:
+        """Ogni scrittura passa di qui: modalità analisi e sola lettura vengono prima di tutto."""
+        if self._analysis():
+            raise WorkspaceError("analysis_mode")
+        if not self._edit_mode:
+            raise WorkspaceError("read_only")
+
     def _ws(self) -> Workspace:
         if self._workspace is None:
             raise WorkspaceError("no_folder")
@@ -63,7 +74,22 @@ class Api:
 
     @_envelope
     def save_settings(self, changes: dict) -> dict:
+        changes = {k: v for k, v in (changes or {}).items() if k != "analysis_mode"}  # solo da set_analysis_mode
         return self._settings.update(changes)
+
+    @_envelope
+    def set_analysis_mode(self, enabled: bool) -> bool:
+        """Modalità analisi: il progetto diventa intoccabile (niente modifica, salvataggi, annotazioni)."""
+        on = bool(enabled)
+        if on:
+            self._edit_mode = False
+        self._settings.update({"analysis_mode": on})
+        return on
+
+    @_envelope
+    def sensitive_points(self) -> dict:
+        self._ws()
+        return sensitive.scan(self._res())
 
     # -- cartella -----------------------------------------------------------
     def _open(self, path: str) -> dict:
@@ -105,14 +131,15 @@ class Api:
     # -- modifica -----------------------------------------------------------
     @_envelope
     def set_edit_mode(self, enabled: bool) -> bool:
+        if enabled and self._analysis():
+            raise WorkspaceError("analysis_mode")
         self._edit_mode = bool(enabled)
         return self._edit_mode
 
     @_envelope
     def write_file(self, rel: str, content: str, expected_mtime_ns=None,
                    encoding: str = "utf-8") -> dict:
-        if not self._edit_mode:
-            raise WorkspaceError("read_only")
+        self._writable()
         if not isinstance(content, str):
             raise WorkspaceError("bad_request")
         mtime = int(expected_mtime_ns) if expected_mtime_ns is not None else None
@@ -163,8 +190,7 @@ class Api:
     @_envelope
     def annotate(self, rel: str, line: int, col: int, caller: str, text: str, target_id: str,
                  note: str = "") -> dict:
-        if not self._edit_mode:
-            raise WorkspaceError("read_only")
+        self._writable()
         ws = self._ws()
         path = self._rel_path(rel)
         index = self._indexer.index
@@ -183,8 +209,7 @@ class Api:
 
     @_envelope
     def remove_annotation(self, annotation_id: str) -> bool:
-        if not self._edit_mode:
-            raise WorkspaceError("read_only")
+        self._writable()
         ws = self._ws()
         index = self._indexer.index
         current = [a for a in index.annotations if a["id"] != annotation_id]
