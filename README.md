@@ -134,6 +134,7 @@ tests/               pytest + controllo interfaccia + fixtures/py_demo
 | M3 | pannello Relazioni per Python: chiamanti e chiamati, salto al codice |
 | M4 | relazioni per Bash, JS/Node, Rust, Java |
 | M5 | stampa ed export PDF, `.exe` e installer |
+| V3 | integrazioni esterne; terminale integrato (xterm.js + pywinpty), pannello facoltativo spento di default |
 
 ## Licenze
 

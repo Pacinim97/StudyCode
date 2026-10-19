@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import sys
 from pathlib import Path
 
 from .api import Api
@@ -47,5 +48,38 @@ def main(argv: list[str] | None = None) -> None:
     webview.start(http_server=True, debug=args.debug, private_mode=True)
 
 
+def run(argv: list[str] | None = None) -> None:
+    """Avvio protetto: con pythonw non c'è una console, quindi un errore all'avvio
+    verrebbe perso. Lo scriviamo in un file e lo mostriamo in una finestra."""
+    try:
+        main(argv)
+    except SystemExit:
+        raise
+    except BaseException:
+        import traceback
+        from .settings import default_path
+
+        text = traceback.format_exc()
+        log = default_path().with_name("errore.log")
+        try:
+            log.parent.mkdir(parents=True, exist_ok=True)
+            log.write_text(text, encoding="utf-8")
+        except OSError:
+            log = None
+        _show_error(text, log)
+        raise
+
+
+def _show_error(text: str, log) -> None:
+    msg = "CodeMap non è riuscito ad avviarsi.\n\n" + text[-1500:]
+    if log is not None:
+        msg += f"\n\nDettagli salvati in:\n{log}"
+    if sys.platform == "win32":
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None, msg, "CodeMap", 0x10)
+    else:
+        print(msg, file=sys.stderr)
+
+
 if __name__ == "__main__":
-    main()
+    run()

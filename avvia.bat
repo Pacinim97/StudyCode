@@ -4,6 +4,14 @@ rem cambia (nuova milestone) installa le dipendenze nuove.
 setlocal
 cd /d "%~dp0"
 
+if not exist "codemap\__main__.py" (
+    echo Struttura non valida: manca la cartella "codemap" accanto a questo file.
+    echo Estrai lo zip mantenendo le cartelle: qui devono esserci avvia.bat,
+    echo requirements.txt, tests\ e la cartella codemap\ con dentro app.py e ui\.
+    pause
+    exit /b 1
+)
+
 if not exist ".venv\Scripts\python.exe" (
     echo Prima installazione: creo l'ambiente .venv ...
     py -3.12 -m venv .venv 2>nul || py -3 -m venv .venv || python -m venv .venv
@@ -25,6 +33,15 @@ if errorlevel 1 (
         exit /b 1
     )
     copy /y requirements.txt ".venv\requirements.installed" >nul
+)
+
+rem Controllo rapido: se il programma non si importa, mostra l'errore invece di chiudersi in silenzio.
+".venv\Scripts\python.exe" -c "import codemap.app, webview"
+if errorlevel 1 (
+    echo.
+    echo CodeMap non riesce ad avviarsi: l'errore e' qui sopra.
+    pause
+    exit /b 1
 )
 
 start "" ".venv\Scripts\pythonw.exe" -m codemap %*
