@@ -5,9 +5,11 @@ la struttura del progetto di lato e, sotto, le relazioni tra le funzioni anche
 tra moduli diversi. Funziona offline, non usa la rete e non richiede privilegi
 di amministratore.
 
-Stato: **M3** (chi chiama una funzione e cosa chiama lei, catena dei chiamanti,
-evidenziazione nel codice e nell'albero). Base: M1 (cartella, albero, codice,
-lettura/modifica) e M2 (indice dei simboli Python, salto alla definizione).
+Stato: **M3.1**. Grafo delle dipendenze per Python e JavaScript, con
+**Prima → nodo → Dopo**: per ogni funzione, classe o costante si vede da cosa
+dipende (chi la crea, cosa chiama, cosa usa) e chi la usa, in qualsiasi modulo.
+Base: M1 (cartella, albero, codice, lettura/modifica) e M2 (indice dei simboli,
+salto alla definizione).
 
 La cartella del progetto contiene `avvia.bat`, `README.md`, `requirements.txt`,
 `tests\` e la sottocartella `studycode\`, che è il programma vero e proprio
@@ -81,40 +83,70 @@ Per vedere cosa ha capito l'indice senza aprire l'app:
 Prestazioni misurate: 10.000 righe in circa 0,15 secondi, 300.000 righe in
 circa 5 secondi con meno di 50 MB di memoria.
 
-## Cosa aggiunge la M3
+## Cosa aggiunge la M3 (collegamenti tra moduli)
 
-- **Scheda Collegamenti** del pannello Relazioni. Al centro c'è una funzione,
-  scelta così: se il cursore è sul nome di una definizione, quella; se è su una
-  chiamata, la funzione chiamata; altrimenti la funzione in cui ti trovi (o il
-  codice del modulo). Sotto:
-  - **← Chi la chiama**: le funzioni che la chiamano, in qualsiasi modulo.
-    Il triangolo ▸ apre chi chiama a sua volta, e così via: è la catena degli
-    effetti di una modifica. Le ricorsioni vengono segnalate e non si ripetono.
-  - **Cosa chiama →**: le funzioni, i metodi e le classi che usa, con quante
-    volte; in fondo quelle di Python o di librerie esterne.
-  - Per un modulo: **Importato da** (quali file lo importano) e cosa chiama il
-    suo codice di primo livello.
-- **Clic** su una riga: a sinistra porta alla chiamata, a destra alla
-  definizione. `Alt+←` torna indietro.
-- **Evidenziazione**: nel codice aperto sono sottolineati la funzione e i punti
-  in cui viene chiamata; nell'albero le cartelle e i file collegati hanno ←
-  (contengono chiamanti) e → (contengono funzioni chiamate).
-- **Blocca**: tiene il pannello fermo su una funzione mentre giri nel codice.
-- **Affidabilità** di ogni collegamento:
-  - *certo*: lo dice il codice. Import (anche relativi, con alias o ripassati
-    da un `__init__.py`), funzioni dello stesso file o annidate,
-    `self.metodo()` e `cls(...)` nella classe o nelle classi base, `super()`,
-    `modulo.funzione()`, `Classe.metodo()`, `Classe(...).metodo()`, e variabili
-    di cui si conosce il tipo: `c = Carrello()` oppure `animale: Cane`;
-  - *probabile*: solo il nome coincide, per esempio `oggetto.metodo()` quando il
-    tipo di `oggetto` non si ricava dal codice. Vengono mostrati tutti i
-    candidati e si sceglie quale guardare;
-  - *esterna*: viene da Python o da una libreria fuori dal progetto;
-  - *sconosciuta*: non trovata (per esempio `self.lista.append(...)`).
+Il pannello **Collegamenti** mostra il nodo su cui ti trovi dentro il flusso del
+repository, da sinistra a destra:
 
-Prestazioni misurate sulla libreria standard di Python (300.000 righe, 56.000
-chiamate): tutte le chiamate risolte in circa 1 secondo, ogni aggiornamento del
-pannello in 2–40 millisecondi.
+```
+Prima · da cosa dipende   →   NODO   →   Dopo · chi lo usa
+```
+
+Esempio (il "nodo ponte"):
+
+```js
+// moduloA.js                          // moduloB.js
+export function creaFormatter(p) {     import { creaFormatter } from './moduloA.js';
+  return (d) => `${p}: ${d}`;          export const formattaCVE = creaFormatter('CVE');
+}
+// moduloC.js
+import { formattaCVE } from './moduloB.js';
+export const report = (lista) => lista.map(formattaCVE).join('\n');
+```
+
+Con il cursore su `formattaCVE` il pannello mostra:
+**Prima** *creata da* `creaFormatter · moduloA.js` → **formattaCVE** →
+**Dopo** *usata da* `report · moduloC.js`.
+
+- **Nodi**: funzioni, metodi, classi e anche costanti/variabili di modulo
+  (comprese quelle prodotte da una factory) e funzioni assegnate a un nome
+  (`const report = (lista) => …`, `f = lambda x: …`).
+- **Archi**, letti dal nodo al centro:
+  - Prima: *creata da* (la factory che la produce), *estende*, *chiama*, *usa*;
+  - Dopo: *crea*, *estesa da*, *chiamata da*, *usata da*, *importata da*.
+  *Usa / usata da* sono gli usi per riferimento: una funzione passata come
+  argomento (`lista.map(formattaCVE)`, `map(f, lista)`), restituita, assegnata,
+  esportata. I nomi locali delle funzioni non creano collegamenti.
+- **Quale nodo**: il nome sotto il cursore se è una definizione; la funzione o
+  costante chiamata o usata se il cursore è su una chiamata o su un uso;
+  altrimenti il nodo che contiene il cursore, o il modulo intero (allora Prima
+  è ciò che usa il codice di primo livello, Dopo sono i file che lo importano).
+- **Catena**: ▸ su una riga continua nella stessa direzione (a sinistra le
+  dipendenze delle dipendenze, a destra chi usa chi lo usa): così si vede fin
+  dove arriva l'effetto di una modifica. Le ricorsioni sono segnalate.
+- **Clic** su una riga: a sinistra porta alla definizione, a destra al punto in
+  cui il nodo viene usato. `Alt+←` torna indietro. **Blocca** tiene fermo il nodo.
+- **Albero**: ◂ file e cartelle da cui il nodo dipende, ● il suo file, ▸ chi lo usa.
+- **Affidabilità**: *certo* (lo dice il codice: import, alias, re-export,
+  `self`/`this`, `super`, classi base, `modulo.f()`, `Classe.m()`, variabili di
+  tipo noto come `c = Carrello()` / `new Carrello()` / `animale: Cane`),
+  *probabile* (solo il nome coincide, con l'elenco dei candidati), *esterna*
+  (Python, Node o librerie), *sconosciuta*.
+
+### Linguaggi
+
+- **Python**: import assoluti, relativi, con alias, `import *`, re-export dai
+  `__init__.py`; funziona anche se apri direttamente la cartella del pacchetto.
+- **JavaScript** (`.js .mjs .cjs .jsx`): `import {a as b}`, `import x from`,
+  `import * as ns`, `require()` anche destrutturato, `export default`,
+  `export {a as b}`, `export … from`, `export *`, `module.exports`/`exports.x`;
+  i percorsi relativi si risolvono con o senza estensione e con `index.js`.
+- Bash, Rust e Java arrivano con la M4 (per ora solo evidenziazione).
+
+Prestazioni misurate: libreria standard di Python (300.000 righe, 56.000
+chiamate e 53.000 riferimenti) indicizzata in circa 6 secondi; codice di npm
+(14.000 righe JS) in 0,3 secondi; ogni aggiornamento del pannello in pochi
+millisecondi.
 
 ## Sicurezza
 
@@ -157,9 +189,9 @@ studycode/
 │  ├─ model.py       simboli, import, chiamate
 │  ├─ index.py       indice di progetto, ricerca, indicizzazione in background
 │  ├─ resolver.py    collega le chiamate alle definizioni (chi chiama, cosa chiama)
-│  └─ parsers/       un parser per linguaggio (python.py; gli altri con la M4)
+│  └─ parsers/       un parser per linguaggio (python.py, javascript.py)
 └─ ui/               index.html, app.css, app.js, i18n.js, vendor/
-tests/               pytest + controllo interfaccia + fixtures/ (py_demo, py_rel)
+tests/               pytest + controllo interfaccia + fixtures/ (py_*, js_*, miopacchetto)
 ```
 
 ## Piano
@@ -168,15 +200,16 @@ tests/               pytest + controllo interfaccia + fixtures/ (py_demo, py_rel
 |---|---|
 | M1 ✓ | cartella, albero, codice, lettura/modifica, temi, IT/EN |
 | M2 ✓ | parser e indice dei simboli per Python (tree-sitter), salto alla definizione |
-| M3 ✓ | collegamenti per Python: chi chiama e cosa chiama, catena dei chiamanti |
+| M3 ✓ | grafo Prima → nodo → Dopo per Python e JavaScript, nodi ponte, catene |
 | V1.1 | funzioni e classi dentro l'albero |
-| M4 | relazioni per Bash, JS/Node, Rust, Java |
+| M4 | relazioni per Bash, Rust, Java (JavaScript anticipato in M3) |
 | M5 | stampa ed export PDF, `.exe` e installer |
 | V3 | integrazioni esterne; terminale integrato (xterm.js + pywinpty), pannello facoltativo spento di default |
 
 ## Licenze
 
-StudyCode: MIT (vedi `LICENSE`). tree-sitter e tree-sitter-python: MIT.
+StudyCode: MIT (vedi `LICENSE`). tree-sitter, tree-sitter-python e
+tree-sitter-javascript: MIT.
 Monaco Editor: MIT
 (`studycode/ui/vendor/monaco/LICENSE`). IBM Plex: SIL Open Font License
 (`studycode/ui/vendor/fonts/OFL-LICENSE`).

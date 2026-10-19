@@ -15,20 +15,27 @@ cambia (per esempio dopo un salvataggio).
 from __future__ import annotations
 
 import builtins
+import posixpath
 import re
 import sys
 import threading
 from dataclasses import dataclass, field
 
-from .index import ProjectIndex, _brief, resolve_import
-from .model import CLASS, FUNCTION, METHOD, Call, FileIndex, Symbol
+from .index import SCOPE_KINDS, ProjectIndex, _brief, resolve_import
+from .model import ATTRIBUTE, CLASS, FUNCTION, METHOD, VARIABLE, Call, FileIndex, Symbol
+from .parsers.javascript import JS_GLOBALS
 
 CERTAIN, PROBABLE, EXTERNAL, UNKNOWN = "certain", "probable", "external", "unknown"
+_REL_RANK = {"creata_da": 0, "estende": 1, "chiama": 2, "usa": 3,
+             "crea": 0, "estesa_da": 1, "chiamata_da": 2, "usata_da": 3, "importa": 4}
 _RANK = {CERTAIN: 0, PROBABLE: 1, EXTERNAL: 2, UNKNOWN: 3}
 BUILTINS = frozenset(dir(builtins))
 _STDLIB = frozenset(getattr(sys, "stdlib_module_names", ())) | {"os", "sys", "typing"}
 CALLABLE = (CLASS, FUNCTION, METHOD)
-_DOTTED = re.compile(r"^[A-Za-z_]\w*(\.[A-Za-z_]\w*)*$")
+NODES = (CLASS, FUNCTION, METHOD, VARIABLE)  # cosa può indicare un nome di primo livello
+_DOTTED = re.compile(r"^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*$")
+_JS_EXTS = ("", ".js", ".mjs", ".cjs", ".jsx", "/index.js", "/index.mjs", "/index.cjs", "/index.jsx")
+_INIT_NAMES = ("__init__", "constructor")
 _CONSTRUCTED = re.compile(r"^([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\(.*\)$")
 MAX_CANDIDATES = 8
 MAX_CALLERS = 300
@@ -113,6 +120,20 @@ class Resolver:
             return min(cands, key=lambda f: (len(f.module or ""), f.path))
         return None
 
+    def js_target(self, fi: FileIndex, spec: str | None) -> FileIndex | None:
+        """'./moduloA.js', '../util', './lib' -> il file del progetto (estensione e index.js opzionali)."""
+        if not spec or not spec.startswith((".", "/")):
+            return None  # pacchetto npm o modulo di Node: esterno
+        base = spec.lstrip("/") if spec.startswith("/") else posixpath.join(posixpath.dirname(fi.path), spec)
+        base = posixpath.normpath(base)
+        if base.startswith(".."):
+            return None
+        for ext in _JS_EXTS:
+            target = self.ix.file(base + ext)
+            if target is not None:
+                return target
+        return None
+
     # -- nomi -------------------------------------------------------------------
     def _resolve_name(self, fi: FileIndex, name: str, scope: str, depth: int = 0) -> list[Symbol]:
         """Cosa indica `name` scritto dentro `scope` nel file `fi`."""
@@ -132,7 +153,7 @@ class Resolver:
         # 2) livello di modulo: vince l'ultima tra definizione e import
         best: tuple[int, list[Symbol]] | None = None
         top = q.get(name)
-        if top is not None and not top.parent and top.kind in CALLABLE:
+        if top is not None and not top.parent and top.kind in NODES:
             best = (top.line, [top])
         for imp in fi.imports:
             if not _visible(imp.scope, scope):
@@ -149,6 +170,8 @@ class Resolver:
         return best[1] if best else []
 
     def _import_target(self, fi: FileIndex, imp) -> FileIndex | None:
+        if fi.language == "javascript":
+            return fi if imp.kind == "alias" else self.js_target(fi, imp.module)
         absolute = resolve_import(imp, fi)
         if not absolute:
             return None
@@ -157,6 +180,17 @@ class Resolver:
         return self.module_file(absolute)
 
     def _follow_import(self, fi: FileIndex, imp, depth: int) -> list[Symbol]:
+        if fi.language == "javascript":
+            if imp.kind == "alias":  # export { a as b } / export default a
+                return self._resolve_name(fi, imp.name, "", depth + 1)
+            target = self.js_target(fi, imp.module)
+            if target is None:
+                return []
+            if imp.kind == "import":  # import * as ns / const x = require(): x() è l'export default
+                return self._resolve_name(target, "default", "", depth + 1)
+            if imp.name == "*":
+                return []
+            return self._resolve_name(target, imp.name, "", depth + 1)
         if imp.kind != "from" or not imp.name or imp.name == "*":
             return []
         target = self._import_target(fi, imp)
@@ -166,6 +200,11 @@ class Resolver:
         return self._resolve_name(target, imp.name, "", depth + 1)
 
     def _external_import(self, fi: FileIndex, name: str, scope: str) -> str | None:
+        if fi.language == "javascript":
+            for imp in fi.imports:
+                if imp.bound == name and imp.kind != "alias" and self.js_target(fi, imp.module) is None:
+                    return imp.module + (f".{imp.name}" if imp.name and imp.name not in ("default", "*") else "")
+            return None
         for imp in fi.imports:
             if imp.bound == name and _visible(imp.scope, scope):
                 absolute = resolve_import(imp, fi)
@@ -176,6 +215,12 @@ class Resolver:
     def _module_for(self, fi: FileIndex, dotted: str, scope: str):
         """Se `dotted` è un modulo importato: ("project", file) oppure ("external", nome)."""
         head, _, rest = dotted.partition(".")
+        if fi.language == "javascript":
+            for imp in fi.imports:
+                if imp.bound == head and imp.kind == "import" and not rest:  # ns.f() / mod.f()
+                    target = self.js_target(fi, imp.module)
+                    return ("project", target) if target is not None else ("external", imp.module)
+            return None
         for imp in fi.imports:
             if imp.bound != head or not _visible(imp.scope, scope):
                 continue
@@ -208,6 +253,15 @@ class Resolver:
             if owner.kind == CLASS:
                 out += self._find_member(owner, last)
         return out
+
+    def _enclosing_class(self, fi: FileIndex, scope: str) -> Symbol | None:
+        q = self._by_qual(fi)
+        parts = scope.split(".") if scope else []
+        for i in range(len(parts), 0, -1):
+            s = q.get(".".join(parts[:i]))
+            if s is not None and s.kind == CLASS:
+                return s
+        return None
 
     def _type_of(self, fi: FileIndex, var: str, scope: str, line: int) -> list[Symbol]:
         """Le classi che una variabile contiene, se il codice lo dice (costruttore o annotazione)."""
@@ -265,7 +319,7 @@ class Resolver:
     def resolve(self, call: Call) -> Resolution:
         with self._lock:
             self._fresh()
-            key = (call.path, call.line, call.col, call.text)
+            key = (call.path, call.line, call.col, call.text, call.kind)
             res = self._cache.get(key)
             if res is None:
                 fi = self.ix.file(call.path)
@@ -290,7 +344,8 @@ class Resolver:
             if got:
                 return Resolution(got, CERTAIN)
             caller = self.caller_of(call)
-            if caller is not None and caller.kind == METHOD and "classmethod" in caller.decorators \
+            if fi.language == "python" and caller is not None and caller.kind == METHOD \
+                    and "classmethod" in caller.decorators \
                     and caller.params and name == caller.params[0]:  # cls(...) in un classmethod
                 cls = self._by_qual(fi).get(caller.parent)
                 if cls is not None:
@@ -298,7 +353,7 @@ class Resolver:
             ext = self._external_import(fi, name, scope)
             if ext:
                 return Resolution([], EXTERNAL, ext)
-            if name in BUILTINS:
+            if name in (JS_GLOBALS if fi.language == "javascript" else BUILTINS):
                 return Resolution([], EXTERNAL, name)
             return self._probable(name, (FUNCTION, CLASS), top_level=True)
 
@@ -312,7 +367,16 @@ class Resolver:
                     got = self._find_member(cls, name)
                     if got:
                         return Resolution(got, CERTAIN)
-        if in_method and caller.params and "staticmethod" not in caller.decorators \
+        if fi.language == "javascript" and recv in ("this", "super"):  # this.m() / super.m()
+            cls = self._enclosing_class(fi, scope)
+            if cls is not None:
+                owners = [cls] if recv == "this" else self.bases(cls)
+                for owner in owners:
+                    got = self._find_member(owner, name)
+                    if got:
+                        return Resolution(got, CERTAIN)
+            return self._probable(name, (METHOD,), label=call.text)
+        if fi.language == "python" and in_method and caller.params and "staticmethod" not in caller.decorators \
                 and recv == caller.params[0]:  # self.metodo() / cls.metodo()
             cls = q.get(caller.parent)
             if cls is not None and cls.kind == CLASS:
@@ -320,7 +384,7 @@ class Resolver:
                 if got:
                     return Resolution(got, CERTAIN)
             return self._probable(name, (METHOD,), label=call.text)
-        if recv == "super()" and in_method:
+        if fi.language == "python" and recv == "super()" and in_method:
             cls = q.get(caller.parent)
             if cls is not None:
                 for base in self.bases(cls):
@@ -329,6 +393,8 @@ class Resolver:
                         return Resolution(got, CERTAIN)
             return Resolution([], EXTERNAL, call.text)
 
+        if recv[:1] in "\"'`[{(0123456789" or recv[:2] in ('f"', "f'", 'b"', "b'", 'r"', "r'"):
+            return Resolution([], EXTERNAL, call.text)  # metodo di un letterale: "\n".join(...)
         if _DOTTED.match(recv):
             mod = self._module_for(fi, recv, scope)
             if mod is not None:  # modulo.funzione()
@@ -344,7 +410,7 @@ class Resolver:
                 if got:
                     return Resolution(got, CERTAIN)
             head = recv.split(".")[0]
-            if head in BUILTINS and head not in q:  # str.join(), dict.fromkeys()...
+            if head in (JS_GLOBALS if fi.language == "javascript" else BUILTINS) and head not in q:  # str.join(), dict.fromkeys()...
                 return Resolution([], EXTERNAL, call.text)
         made = _CONSTRUCTED.match(recv)
         if made:  # Classe(...).metodo(): l'oggetto è appena stato creato da quella classe
@@ -354,92 +420,152 @@ class Resolver:
                     if got:
                         return Resolution(got, CERTAIN)
         # oggetto.metodo(): il tipo dell'oggetto non è noto
-        return self._probable(name, (METHOD, FUNCTION), label=call.text)
+        return self._probable(name, (METHOD,), label=call.text)  # oggetto.f(): solo metodi
 
     # -- relazioni ------------------------------------------------------------------
-    def callers(self, target: Symbol) -> list[dict]:
-        """Le funzioni (o il codice di modulo) che chiamano `target`, raggruppate."""
-        accept = {target.id}
-        names = {target.name}
-        if target.kind == METHOD and target.name == "__init__":
-            fi = self.ix.file(target.path)
-            cls = self._by_qual(fi).get(target.parent) if fi else None
+    # Archi visti dal nodo al centro (F), nell'ordine del flusso:
+    #   prima: da cosa dipende F   -> creata_da, estende, chiama, usa
+    #   dopo:  chi dipende da F    -> crea, estesa_da, chiamata_da, usata_da, importa
+    def _owned(self, fi: FileIndex, focus: Symbol | None):
+        """Chiamate e riferimenti che appartengono al nodo (o al codice di modulo se None)."""
+        qual = focus.qualname if focus is not None else ""
+        for c in [*fi.calls, *fi.refs]:
+            if c.caller != qual:
+                continue
+            if focus is not None and not focus.contains(c.line, c.col):
+                continue  # ridefinizione con lo stesso nome
+            yield c
+
+    def before(self, focus: Symbol | None, path: str) -> list[dict]:
+        fi = self.ix.file(path)
+        if fi is None:
+            return []
+        is_value = focus is not None and focus.kind in (VARIABLE, ATTRIBUTE)
+        own_class = None
+        if focus is not None:
+            own_class = focus.parent if focus.kind == METHOD else (focus.qualname if focus.kind == CLASS else None)
+        base_ids = {b.id for b in self.bases(focus)} if focus is not None and focus.kind == CLASS else set()
+        owned = sorted(self._owned(fi, focus), key=lambda c: (c.line, c.col))
+        first_call = next((c for c in owned if c.kind == "call"), None)
+        groups: dict[str, dict] = {}
+        for c in owned:
+            res = self.resolve(c)
+            if c.kind == "ref" and res.confidence != CERTAIN:
+                continue  # un riferimento conta solo se è certo: altrimenti è rumore
+            targets = [t for t in res.targets if focus is None or t.id != focus.id]
+            if c.kind == "ref":
+                targets = [t for t in targets if not (t.kind == ATTRIBUTE and own_class and t.parent == own_class)]
+            if res.targets and not targets:
+                continue
+            if c.kind == "call":
+                rel = "creata_da" if is_value and c is first_call else "chiama"
+            else:
+                rel = "estende" if any(t.id in base_ids for t in targets) else "usa"
+            key = "|".join(t.id for t in targets[:3]) if targets else "ext:" + (res.label or c.text)
+            g = groups.get(key)
+            if g is None:
+                g = groups[key] = {"nodes": [_brief(t) for t in targets],
+                                   "label": None if targets else (res.label or c.text),
+                                   "rel": rel, "confidence": res.confidence, "sites": []}
+            else:
+                g["rel"] = min(g["rel"], rel, key=_REL_RANK.get)
+                if _RANK[res.confidence] < _RANK[g["confidence"]]:
+                    g["confidence"] = res.confidence
+            g["sites"].append(_site(c))
+        return sorted(groups.values(), key=lambda g: (not g["nodes"], _RANK[g["confidence"]],
+                                                      _REL_RANK[g["rel"]], g["sites"][0]["line"]))
+
+    def after(self, focus: Symbol) -> list[dict]:
+        accept = {focus.id}
+        accept_refs = {focus.id}  # per __init__: usare il nome della classe non vuol dire costruirla
+        names = {focus.name}
+        if focus.kind == METHOD and focus.name in _INIT_NAMES:
+            fi = self.ix.file(focus.path)
+            cls = self._by_qual(fi).get(focus.parent) if fi else None
             if cls is not None:  # Classe(...) esegue Classe.__init__
                 accept.add(cls.id)
                 names.add(cls.name)
-        for fi in self.ix.all_files():  # "from x import formatta as fmt": le chiamate si chiamano fmt
+        for fi in self.ix.all_files():  # "from x import formatta as fmt": nel file si chiama fmt
             for imp in fi.imports:
                 if imp.name in names and imp.bound != imp.name:
                     names.add(imp.bound)
         groups: dict[str, dict] = {}
         for name in names:
-            for call in self.ix.calls_named(name):
-                res = self.resolve(call)
-                if not any(t.id in accept for t in res.targets):
+            for c in [*self.ix.calls_named(name), *self.ix.refs_named(name)]:
+                res = self.resolve(c)
+                if not any(t.id in (accept if c.kind == "call" else accept_refs) for t in res.targets):
                     continue
-                who = self.caller_of(call)
-                key = who.id if who else f"{call.path}::"
-                group = groups.get(key)
-                if group is None:
-                    if len(groups) >= MAX_CALLERS:
+                if c.kind == "ref" and res.confidence != CERTAIN:
+                    continue
+                who = self.caller_of(c)
+                if who is not None and who.id in accept:
+                    continue  # ricorsione
+                if c.kind == "call":
+                    rel = "crea" if who is not None and who.kind in (VARIABLE, ATTRIBUTE) else "chiamata_da"
+                elif who is not None and who.kind == CLASS and focus.kind == CLASS \
+                        and any(b.id == focus.id for b in self.bases(who)):
+                    rel = "estesa_da"
+                else:
+                    rel = "usata_da"
+                self._add_after(groups, who, c, rel, res.confidence)
+        # file che la importano senza usarla direttamente (es. un __init__.py che la ripassa)
+        if not focus.parent:
+            for fi in self.ix.all_files():
+                for imp in fi.imports:
+                    if imp.name not in names or fi.path == focus.path:
                         continue
-                    group = groups[key] = {
-                        "caller": _brief(who) if who else self.module_brief(call.path),
-                        "confidence": res.confidence, "sites": []}
-                group["sites"].append(_site(call))
-                if _RANK[res.confidence] < _RANK[group["confidence"]]:
-                    group["confidence"] = res.confidence
-        return sorted(groups.values(), key=lambda g: (_RANK[g["confidence"]], g["caller"]["path"],
-                                                      g["caller"]["line"]))
+                    if any(g["node"]["path"] == fi.path for g in groups.values()):
+                        continue
+                    if any(t.id in accept for t in self._follow_import(fi, imp, 0)):
+                        site = {"path": fi.path, "line": imp.line, "col": imp.col,
+                                "end_col": imp.col, "text": _import_text(imp)}
+                        groups.setdefault(f"{fi.path}::", {"node": self.module_brief(fi.path), "rel": "importa",
+                                                           "confidence": CERTAIN, "sites": []})["sites"].append(site)
+        out = sorted(groups.values(), key=lambda g: (_RANK[g["confidence"]], _REL_RANK[g["rel"]],
+                                                     g["node"]["path"], g["node"]["line"]))
+        return out[:MAX_CALLERS]
 
-    def callees(self, path: str, scope_symbol: Symbol | None) -> list[dict]:
-        """Cosa chiama una funzione (o il codice a livello di modulo se scope_symbol è None)."""
-        fi = self.ix.file(path)
-        if fi is None:
+    def _add_after(self, groups, who, c, rel, confidence) -> None:
+        key = who.id if who is not None else f"{c.path}::"
+        g = groups.get(key)
+        if g is None:
+            g = groups[key] = {"node": _brief(who) if who is not None else self.module_brief(c.path),
+                               "rel": rel, "confidence": confidence, "sites": []}
+        else:
+            g["rel"] = min(g["rel"], rel, key=_REL_RANK.get)
+            if _RANK[confidence] < _RANK[g["confidence"]]:
+                g["confidence"] = confidence
+        g["sites"].append(_site(c))
+
+    def _imported_files(self, fi: FileIndex, imp) -> list[FileIndex]:
+        if fi.language == "javascript":
+            target = self.js_target(fi, imp.module) if imp.kind != "alias" else None
+            return [target] if target is not None else []
+        absolute = resolve_import(imp, fi)
+        if not absolute:
             return []
-        qual = scope_symbol.qualname if scope_symbol else ""
-        groups: dict[str, dict] = {}
-        for call in fi.calls:
-            if call.caller != qual:
-                continue
-            if scope_symbol is not None and not scope_symbol.contains(call.line, call.col):
-                continue
-            res = self.resolve(call)
-            if res.targets:
-                key = "|".join(t.id for t in res.targets[:3])
-                entry = {"targets": [_brief(t) for t in res.targets], "label": None}
-            else:
-                key = "ext:" + (res.label or call.text)
-                entry = {"targets": [], "label": res.label or call.text}
-            group = groups.get(key)
-            if group is None:
-                group = groups[key] = dict(entry, confidence=res.confidence, sites=[])
-            group["sites"].append(_site(call))
-        return sorted(groups.values(), key=lambda g: (_RANK[g["confidence"]], g["sites"][0]["line"]))
+        names = [absolute]
+        if imp.kind == "from" and "." in absolute:
+            names.append(absolute.rsplit(".", 1)[0])
+        return [t for t in (self.module_file(n) for n in names) if t is not None]
 
     def importers(self, path: str) -> list[dict]:
         """I file che importano il modulo `path`."""
         target = self.ix.file(path)
-        if target is None or not target.module:
+        if target is None:
             return []
         out: dict[str, dict] = {}
         for fi in self.ix.all_files():
             if fi.path == path:
                 continue
             for imp in fi.imports:
-                absolute = resolve_import(imp, fi)
-                if not absolute:
-                    continue
-                names = [absolute]
-                if imp.kind == "from" and "." in absolute:
-                    names.append(absolute.rsplit(".", 1)[0])
-                if any(self.module_file(n) is target for n in names):
-                    entry = out.setdefault(fi.path, {"caller": self.module_brief(fi.path), "sites": [],
-                                                     "confidence": CERTAIN})
+                if any(t is target for t in self._imported_files(fi, imp)):
+                    entry = out.setdefault(fi.path, {"node": self.module_brief(fi.path), "rel": "importa",
+                                                     "confidence": CERTAIN, "sites": []})
                     entry["sites"].append({"path": fi.path, "line": imp.line, "col": imp.col,
                                            "end_col": imp.col, "text": _import_text(imp)})
                     break
-        return sorted(out.values(), key=lambda e: e["caller"]["path"])
+        return sorted(out.values(), key=lambda e: e["node"]["path"])
 
     def module_brief(self, path: str) -> dict:
         fi = self.ix.file(path)
@@ -452,39 +578,43 @@ class Resolver:
         with self._lock:
             self._fresh()
             if focus is None:
-                return {"focus": self.module_brief(path), "callers": [], "importers": self.importers(path),
-                        "callees": self.callees(path, None)}
-            return {"focus": _brief(focus), "callers": self.callers(focus), "importers": [],
-                    "callees": self.callees(focus.path, focus) if focus.kind in CALLABLE else []}
+                return {"focus": self.module_brief(path), "before": self.before(None, path),
+                        "after": self.importers(path)}
+            return {"focus": _brief(focus), "before": self.before(focus, focus.path),
+                    "after": self.after(focus)}
 
     def relations_at(self, path: str, line: int, col: int) -> dict:
-        """Relazioni per la posizione del cursore: definizione, chiamata o funzione corrente."""
+        """Relazioni per la posizione del cursore: definizione, chiamata/riferimento o nodo corrente."""
         with self._lock:
             self._fresh()
             fi = self.ix.file(path)
             if fi is None:
                 return {"indexed": False}
-            # 1) il cursore è sul nome di una definizione
+            # 1) il cursore è sul nome di una definizione (funzione, classe, costante...)
             for s in fi.symbols:
-                if s.kind in CALLABLE and s.name_line == line and s.name_col <= col <= s.name_col + len(s.name):
+                if s.name_line == line and s.name_col <= col <= s.name_col + len(s.name):
                     return dict(self.relations(s, path), indexed=True, reason="definition")
-            # 2) il cursore è su una chiamata
-            hits = [c for c in fi.calls if c.line == line and c.col <= col <= c.end_col]
-            if hits:
-                call = max(hits, key=lambda c: c.col)  # la più interna
-                res = self.resolve(call)
-                if res.targets:
+            # 2) il cursore è su una chiamata o su un uso per riferimento
+            hits = [c for c in [*fi.calls, *fi.refs] if c.line == line and c.col <= col <= c.end_col]
+            hits.sort(key=lambda c: (c.col, c.kind == "call"), reverse=True)  # la più interna; a pari, la chiamata
+            for c in hits:
+                res = self.resolve(c)
+                if res.targets and (c.kind == "call" or res.confidence == CERTAIN):
                     out = self.relations(res.targets[0], res.targets[0].path)
-                    out.update(indexed=True, reason="call", confidence=res.confidence,
-                               candidates=[_brief(t) for t in res.targets] if len(res.targets) > 1 else [],
-                               site=_site(call))
+                    out.update(indexed=True, reason="call" if c.kind == "call" else "reference",
+                               confidence=res.confidence, site=_site(c),
+                               candidates=[_brief(t) for t in res.targets] if len(res.targets) > 1 else [])
                     return out
-                return {"indexed": True, "reason": "external", "confidence": res.confidence,
-                        "label": res.label or call.text, "site": _site(call)}
-            # 3) la funzione o classe in cui si trova il cursore, altrimenti il modulo
-            scope = self.ix.scope_at(path, line, col)
-            return dict(self.relations(scope, path), indexed=True, reason="scope" if scope else "module")
-
+                if c.kind == "call":
+                    return {"indexed": True, "reason": "external", "confidence": res.confidence,
+                            "label": res.label or c.text, "site": _site(c)}
+            # 3) il nodo che contiene il cursore (funzione, classe o costante di modulo)
+            inside = [s for s in fi.symbols if s.contains(line, col)
+                      and (s.kind in SCOPE_KINDS or not s.parent)]
+            if inside:
+                node = max(inside, key=lambda s: (s.line, s.col))
+                return dict(self.relations(node, path), indexed=True, reason="scope")
+            return dict(self.relations(None, path), indexed=True, reason="module")
 
 def _site(call: Call) -> dict:
     return {"path": call.path, "line": call.line, "col": call.col, "end_col": call.end_col, "text": call.text}

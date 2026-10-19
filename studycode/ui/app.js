@@ -515,18 +515,18 @@ function where(path, line) {
 function renderRelations() {
   const R = state.rel;
   const focusBox = $("focus");
-  const inList = $("col-in"), outList = $("col-out");
+  const beforeList = $("col-in"), afterList = $("col-out");
   focusBox.replaceChildren();
-  inList.replaceChildren();
-  outList.replaceChildren();
+  beforeList.replaceChildren();
+  afterList.replaceChildren();
   $("links-note").textContent = "";
   const running = state.index?.state === "running";
 
   const isModule = R?.focus?.kind === "module";
-  setColTitle("col-in-title", "←", isModule ? t("col_importers") : t("col_callers"),
-    R?.focus ? (isModule ? R.importers : R.callers)?.length : null);
-  setColTitle("col-out-title", "→", isModule ? t("col_module_calls") : t("col_callees"),
-    R?.focus ? R.callees?.length : null);
+  setColTitle("col-in-title", "◂", isModule ? t("col_module_before") : t("col_before"),
+    R?.focus ? R.before?.length : null, t("col_before_hint"));
+  setColTitle("col-out-title", "▸", isModule ? t("col_module_after") : t("col_after"),
+    R?.focus ? R.after?.length : null, t("col_after_hint"));
 
   if (!state.file || !R) {
     if (state.file && !state.pinned) $("links-note").textContent = running ? t("index_wait") : "";
@@ -545,16 +545,17 @@ function renderRelations() {
     return;
   }
 
-  // intestazione: la funzione al centro dei collegamenti
+  // intestazione: il nodo al centro del flusso
   const f = R.focus;
   const kind = el("span", "kind " + f.kind, t("kind_" + f.kind));
   const sig = el("span", "sig", f.kind === "module" ? (f.signature || f.path) : (f.signature || f.qualname));
   sig.title = sig.textContent;
-  const loc = el("button", "loc", where(f.path, f.name_line));
-  loc.type = "button";
-  loc.addEventListener("click", () => goTo(f.path, f.name_line, f.name_col, f.kind === "module" ? 0 : f.name.length));
-  const why = el("span", "why", R.reason === "call" ? t("why_call", { line: R.site.line }) : t("why_" + R.reason));
-  focusBox.append(kind, sig, loc, why);
+  const mod = el("button", "loc", where(f.path, f.name_line));
+  mod.type = "button";
+  mod.addEventListener("click", () => goTo(f.path, f.name_line, f.name_col, f.kind === "module" ? 0 : f.name.length));
+  const why = el("span", "why", (R.reason === "call" || R.reason === "reference")
+    ? t("why_" + R.reason, { line: R.site.line }) : t("why_" + R.reason));
+  focusBox.append(kind, sig, mod, why);
   if (R.reason === "call" && R.confidence !== "certain") focusBox.append(confChip(R.confidence));
   if (R.candidates?.length) {
     const cands = el("div", "cands", t("candidates"));
@@ -569,44 +570,55 @@ function renderRelations() {
     focusBox.append(cands);
   }
 
-  // colonna sinistra: chi la chiama (o chi importa il modulo)
-  const incoming = isModule ? R.importers : R.callers;
-  if (!incoming.length) inList.append(el("div", "empty", isModule ? t("none_importers") : t("none_callers")));
-  for (const g of incoming) inList.append(...callerRow(g, 0, [f.id], !isModule));
-
-  // colonna destra: cosa chiama
-  if (!R.callees.length) outList.append(el("div", "empty", t("none_callees")));
-  for (const g of R.callees) outList.append(calleeRow(g));
+  // sinistra: PRIMA (da cosa dipende)  —  destra: DOPO (chi lo usa)
+  if (!R.before.length) beforeList.append(el("div", "empty", t(isModule ? "none_module_before" : "none_before")));
+  for (const g of R.before) beforeList.append(...flowRow(g, "before", 0, [f.id]));
+  if (!R.after.length) afterList.append(el("div", "empty", t(isModule ? "none_importers" : "none_after")));
+  for (const g of R.after) afterList.append(...flowRow(g, "after", 0, [f.id]));
 
   $("links-note").textContent = running ? t("index_wait") : t("links_hint");
   paintRelations();
 }
 
-function setColTitle(id, arrow, text, count) {
+function setColTitle(id, arrow, text, count, hint) {
   const h = $(id);
   h.replaceChildren(el("span", "arrow", arrow), text);
   if (count != null) h.append(el("span", "muted", `(${count})`));
+  h.title = hint || "";
 }
 
-// Una riga "chiamante": clic -> va alla chiamata; ▸ -> mostra chi chiama a sua volta.
-function callerRow(g, depth, ancestors, expandable) {
-  const c = g.caller;
-  const row = el("div", "rrow");
+// Una riga del flusso. side = "before" (da cosa dipende) | "after" (chi lo usa).
+// Clic: va al codice. ▸: continua la catena nella stessa direzione.
+function flowRow(g, side, depth, ancestors) {
+  const nodes = side === "before" ? g.nodes : [g.node];
+  const node = nodes[0];
+  const ext = !node;
+  const row = el("div", "rrow" + (ext ? " ext" : ""));
   row.setAttribute("role", "treeitem");
   row.tabIndex = 0;
   row.style.setProperty("--depth", depth);
-  const loops = ancestors.includes(c.id);
-  const canExpand = expandable && c.kind !== "module" && !loops && depth < 8;
+  const loops = !ext && ancestors.includes(node.id);
+  const canExpand = !ext && node.kind !== "module" && !loops && depth < 8;
   const tw = el("button", "tw", canExpand ? "▸" : "");
   tw.type = "button";
-  const kind = el("span", "kind " + c.kind, t("kind_" + c.kind));
-  const nm = el("span", "nm", c.kind === "module" ? c.path : c.qualname);
-  nm.title = c.kind === "module" ? t("module_code") : (c.signature || c.qualname);
-  const meta = el("span", "meta", where(g.sites[0].path, g.sites[0].line));
+  tw.tabIndex = -1;
+  const rel = el("span", "rel " + g.rel, t("rel_" + g.rel));
+  const nm = el("span", "nm");
+  if (ext) nm.textContent = g.label;
+  else if (node.kind === "module") nm.textContent = t("module_code");
+  else nm.textContent = nodes.length > 1 ? `${node.name}  (${nodes.map((x) => x.qualname).join(" | ")})` : node.qualname;
+  nm.title = ext ? g.label : nodes.map((x) => `${x.signature || x.qualname}\n${where(x.path, x.name_line)}`).join("\n\n");
+  const modName = el("span", "mod", ext ? "" : node.path);
+  const meta = el("span", "meta");
+  const site = g.sites[0];
+  const line = ext || side === "after" ? site.line : node.name_line;
+  meta.append(el("span", null, `${t("status_ln")} ${line}`));
   if (g.sites.length > 1) meta.append(el("span", null, t("times", { n: g.sites.length })));
   if (loops) meta.append(el("span", "loop", t("loop")));
   meta.append(confChip(g.confidence));
-  row.append(tw, kind, nm, meta);
+  const main = el("span", "main");
+  main.append(nm, modName);
+  row.append(tw, rel, main, meta);
 
   const holder = document.createDocumentFragment();
   holder.append(row);
@@ -615,8 +627,10 @@ function callerRow(g, depth, ancestors, expandable) {
   kids.hidden = true;
   holder.append(kids);
 
-  const site = g.sites[0];
-  const jump = () => goTo(site.path, site.line, site.col, site.end_col - site.col);
+  const jump = () => {
+    if (side === "after" || ext) goTo(site.path, site.line, site.col, site.end_col - site.col);
+    else goTo(node.path, node.name_line, node.name_col, node.kind === "module" ? 0 : node.name.length);
+  };
   row.addEventListener("click", (e) => { if (e.target !== tw) jump(); });
   row.addEventListener("keydown", (e) => {
     if (e.key === "Enter") jump();
@@ -634,39 +648,18 @@ function callerRow(g, depth, ancestors, expandable) {
       kids.dataset.loaded = "1";
       kids.replaceChildren(el("div", "empty", t("loading")));
       let sub;
-      try { sub = await call("relations", c.id); } catch (e) { kids.replaceChildren(); showError(e); return; }
+      try { sub = await call("relations", node.id); } catch (e) { kids.replaceChildren(); showError(e); return; }
       kids.replaceChildren();
-      if (!sub.callers.length) {
-        const empty = el("div", "empty", t("none_callers"));
+      const list = side === "before" ? sub.before : sub.after;
+      if (!list.length) {
+        const empty = el("div", "empty", t(side === "before" ? "none_before" : "none_after"));
         empty.style.paddingLeft = `${22 + (depth + 1) * 16}px`;
         kids.append(empty);
       }
-      for (const sg of sub.callers) kids.append(...callerRow(sg, depth + 1, [...ancestors, c.id], true));
+      for (const sg of list) kids.append(...flowRow(sg, side, depth + 1, [...ancestors, node.id]));
     });
   }
   return [holder];
-}
-
-// Una riga "chiamata": clic -> va alla definizione (o, se esterna, alla chiamata).
-function calleeRow(g) {
-  const ext = !g.targets.length;
-  const target = g.targets[0];
-  const row = el("button", "rrow" + (ext ? " ext" : ""));
-  row.type = "button";
-  row.setAttribute("role", "listitem");
-  const kind = el("span", "kind " + (ext ? "" : target.kind), ext ? "" : t("kind_" + target.kind));
-  const nm = el("span", "nm", ext ? g.label : (g.targets.length > 1
-    ? `${target.name}  (${g.targets.map((x) => x.qualname).join(" | ")})` : target.qualname));
-  nm.title = ext ? g.label : g.targets.map((x) => `${x.signature || x.qualname}  —  ${where(x.path, x.name_line)}`).join("\n");
-  const meta = el("span", "meta", ext ? `${t("status_ln")} ${g.sites[0].line}` : where(target.path, target.name_line));
-  if (g.sites.length > 1) meta.append(el("span", null, t("times", { n: g.sites.length })));
-  meta.append(confChip(g.confidence));
-  row.append(el("span", "tw"), kind, nm, meta);
-  row.addEventListener("click", () => {
-    if (ext) { const s = g.sites[0]; goTo(s.path, s.line, s.col, s.end_col - s.col); }
-    else goTo(target.path, target.name_line, target.name_col, target.name.length);
-  });
-  return row;
 }
 
 async function showRelationsOf(symbolId, extra) {
@@ -676,7 +669,7 @@ async function showRelationsOf(symbolId, extra) {
   renderRelations();
 }
 
-// Evidenzia nel codice dove si usa la funzione e, nell'albero, i file collegati.
+// Evidenzia nel codice dove il nodo viene usato e, nell'albero, i file collegati.
 function paintRelations() {
   const R = state.rel;
   const m = state.monaco;
@@ -687,11 +680,11 @@ function paintRelations() {
       if (f.kind !== "module" && f.path === state.file.path)
         decos.push({ range: new m.Range(f.name_line, f.name_col, f.name_line, f.name_col + f.name.length),
           options: { inlineClassName: "cm-focus" } });
-      for (const g of R.callers || [])
+      for (const g of R.after || [])
         for (const s of g.sites)
-          if (s.path === state.file.path)
+          if (s.path === state.file.path && s.end_col > s.col)
             decos.push({ range: new m.Range(s.line, s.col, s.line, s.end_col),
-              options: { inlineClassName: "cm-callsite", overviewRuler: { color: "#2c4fa3", position: 4 } } });
+              options: { inlineClassName: "cm-callsite", overviewRuler: { color: "#1f7a4d", position: 4 } } });
     }
     if (state.relDecos) state.relDecos.set(decos);
     else state.relDecos = state.editor.createDecorationsCollection(decos);
@@ -702,18 +695,22 @@ function markRelations() {
   document.querySelectorAll(".node .rel-mark").forEach((n) => n.remove());
   const R = state.rel;
   if (!R?.focus) return;
-  const inFiles = new Set(), outFiles = new Set();
-  for (const g of (R.focus.kind === "module" ? R.importers : R.callers) || []) for (const s of g.sites) inFiles.add(s.path);
-  for (const g of R.callees || []) for (const x of g.targets) outFiles.add(x.path);
+  const beforeFiles = new Set(), afterFiles = new Set();
+  for (const g of R.before || []) for (const x of g.nodes) beforeFiles.add(x.path);
+  for (const g of R.after || []) afterFiles.add(g.node.path);
+  beforeFiles.delete(R.focus.path);
+  afterFiles.delete(R.focus.path);
   document.querySelectorAll(".node").forEach((node) => {
     const p = node.dataset.path;
     const isDir = node.classList.contains("dir");
     const hit = (set) => [...set].some((f) => (isDir ? f.startsWith(p + "/") : f === p));
-    const hasIn = hit(inFiles), hasOut = hit(outFiles);
-    if (!hasIn && !hasOut) return;
+    const isFocus = !isDir && p === R.focus.path;
+    const hasBefore = hit(beforeFiles), hasAfter = hit(afterFiles);
+    if (!hasBefore && !hasAfter && !isFocus) return;
     const mark = el("span", "rel-mark");
-    if (hasIn) mark.append(el("span", "in", "←"));
-    if (hasOut) mark.append(el("span", "out", "→"));
+    if (hasBefore) mark.append(el("span", "in", "◂"));
+    if (isFocus) mark.append(el("span", "here", "●"));
+    if (hasAfter) mark.append(el("span", "out", "▸"));
     node.append(mark);
   });
 }

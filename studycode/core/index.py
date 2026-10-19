@@ -27,6 +27,7 @@ class ProjectIndex:
         self.files: dict[str, FileIndex] = {}
         self._by_name: dict[str, list[Symbol]] = defaultdict(list)
         self._calls_by_name: dict[str, list] = defaultdict(list)
+        self._refs_by_name: dict[str, list] = defaultdict(list)
         self.version = 0   # cresce a ogni modifica: chi tiene una cache la svuota
         self.root_name = ""  # nome della cartella aperta: spesso è anche il nome del pacchetto
 
@@ -40,6 +41,8 @@ class ProjectIndex:
             for call in fi.calls:
                 if call.name:
                     self._calls_by_name[call.name].append(call)
+            for ref in fi.refs:
+                self._refs_by_name[ref.name].append(ref)
             self.version += 1
 
     def remove_file(self, path: str) -> None:
@@ -47,7 +50,8 @@ class ProjectIndex:
             old = self.files.pop(path, None)
             if old is None:
                 return
-            for table, items in ((self._by_name, old.symbols), (self._calls_by_name, old.calls)):
+            for table, items in ((self._by_name, old.symbols), (self._calls_by_name, old.calls),
+                                 (self._refs_by_name, old.refs)):
                 for name in {getattr(i, "name", None) for i in items}:
                     bucket = table.get(name)
                     if bucket:
@@ -72,6 +76,10 @@ class ProjectIndex:
     def calls_named(self, name: str) -> list:
         with self._lock:
             return list(self._calls_by_name.get(name, ()))
+
+    def refs_named(self, name: str) -> list:
+        with self._lock:
+            return list(self._refs_by_name.get(name, ()))
 
     def symbol(self, symbol_id: str) -> Symbol | None:
         path = symbol_id.split("::", 1)[0]

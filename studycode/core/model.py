@@ -70,7 +70,8 @@ class Call:
     text: str             # espressione chiamata, es. "os.path.join"
     name: str | None      # ultimo nome, es. "join"; None se non è un nome (es. f()())
     receiver: str | None  # parte prima dell'ultimo punto, es. "os.path"
-    caller: str = ""      # qualname della funzione/classe che contiene la chiamata
+    caller: str = ""      # qualname della funzione/classe/variabile che contiene la chiamata
+    kind: str = "call"    # "call" = chiamata f(...); "ref" = uso per riferimento (es. map(f, lista))
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -98,6 +99,7 @@ class FileIndex:
     symbols: list[Symbol] = field(default_factory=list)
     imports: list[Import] = field(default_factory=list)
     calls: list[Call] = field(default_factory=list)
+    refs: list[Call] = field(default_factory=list)      # usi per riferimento (kind="ref")
     assigns: list[Assign] = field(default_factory=list)
     errors: int = 0                   # parti di codice che il parser non ha capito
     lines: int = 0
@@ -108,5 +110,5 @@ class FileIndex:
         return {
             "path": self.path, "language": self.language, "module": self.module,
             "symbols": len(self.symbols), "imports": len(self.imports),
-            "calls": len(self.calls), "errors": self.errors, "lines": self.lines,
+            "calls": len(self.calls), "refs": len(self.refs), "errors": self.errors, "lines": self.lines,
         }

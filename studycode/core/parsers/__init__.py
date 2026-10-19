@@ -10,6 +10,7 @@ import importlib
 # identificativo del linguaggio (come in workspace.LANGUAGES) -> "modulo:Classe"
 _REGISTRY = {
     "python": "studycode.core.parsers.python:PythonParser",
+    "javascript": "studycode.core.parsers.javascript:JavaScriptParser",
 }
 _cache: dict = {}
 

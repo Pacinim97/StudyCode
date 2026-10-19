@@ -45,6 +45,7 @@ def main(shots: Path) -> None:
     tmp = Path(tempfile.mkdtemp())
     proj = tmp / "py_demo"
     shutil.copytree(FIXTURE, proj)
+    shutil.copytree(ROOT / "tests" / "fixtures" / "js_ponte", proj / "js")  # l'esempio A -> B -> C
     (proj / "run.sh").write_text("#!/bin/bash\npython3 -m app.main\n", encoding="utf-8")
     main_py = proj / "app" / "main.py"
     api = Api(Settings(tmp / "settings.json"), dialog=lambda start: str(proj))
@@ -79,7 +80,7 @@ def main(shots: Path) -> None:
         # --- M2: indice ----------------------------------------------------
         page.click("#btn-open-2")
         page.wait_for_function("document.getElementById('st-index').textContent.startsWith('Indice:')")
-        assert "6 file" in page.text_content("#st-index"), page.text_content("#st-index")
+        assert "9 file" in page.text_content("#st-index"), page.text_content("#st-index")
         page.click('.node.dir[data-path="app"]')
         page.click('.node.file[data-path="app/main.py"]')
         wait_path("app/main.py")
@@ -88,16 +89,34 @@ def main(shots: Path) -> None:
         cursor(call_line, 6)
 
         # --- M3: collegamenti ----------------------------------------------
-        page.wait_for_selector("#col-in .rrow")
+        page.wait_for_selector("#col-out .rrow")
         assert "def saluta(nome)" in page.text_content("#focus")
-        assert "main" in page.text_content("#col-in")                 # chi la chiama
-        assert "Saluto" in page.text_content("#col-out")              # cosa chiama
-        assert "probabile" not in page.text_content("#col-out")     # Saluto(nome).stampa() è certo
+        assert "main" in page.text_content("#col-out")                # dopo: chi la usa
+        assert "chiamata da" in page.text_content("#col-out")
+        assert "Saluto" in page.text_content("#col-in")               # prima: cosa chiama
+        assert "probabile" not in page.text_content("#col-in")      # Saluto(nome).stampa() è certo
         assert page.locator('.node.dir[data-path="app"] .rel-mark').count() == 1  # albero segnato
-        page.click("#col-in .rrow .tw")                               # chi chiama main?
-        page.wait_for_function("document.querySelectorAll('#col-in .rrow').length >= 2")
-        assert "app/main.py" in page.locator("#col-in .rrow").nth(1).text_content()  # codice di modulo
+        page.click("#col-out .rrow .tw")                              # e chi usa main?
+        page.wait_for_function("document.querySelectorAll('#col-out .rrow').length >= 2")
+        assert "app/main.py" in page.locator("#col-out .rrow").nth(1).text_content()  # codice di modulo
         page.screenshot(path=str(shots / "2-collegamenti.png"))
+
+        # --- nodo ponte (l'esempio JS): Prima creaFormatter/moduloA, Dopo report/moduloC ---
+        page.click('.node.dir[data-path="js"]')
+        page.click('.node.file[data-path="js/moduloB.js"]')
+        wait_path("js/moduloB.js")
+        cursor(3, 16)                                                 # su formattaCVE
+        page.wait_for_function("document.getElementById('focus').textContent.includes('formattaCVE')")
+        page.wait_for_selector("#col-out .rrow")
+        before, after = page.text_content("#col-in"), page.text_content("#col-out")
+        assert "creata da" in before and "creaFormatter" in before and "js/moduloA.js" in before, before
+        assert "usata da" in after and "report" in after and "js/moduloC.js" in after, after
+        page.screenshot(path=str(shots / "2b-nodo-ponte.png"))
+        page.click("#col-out .rrow")                                  # va dove C la usa
+        wait_path("js/moduloC.js")
+        page.wait_for_function("document.getElementById('focus').textContent.includes('formattaCVE')")
+        page.click('.node.file[data-path="app/main.py"]')
+        wait_path("app/main.py")
         cursor(line_of(main_py, "def main"), 6)                       # sulla definizione di main
         page.wait_for_function("document.getElementById('focus').textContent.includes('def main()')")
         page.click("#rel-pin")                                        # blocca su main
@@ -173,7 +192,7 @@ def main(shots: Path) -> None:
         page.click(".brand")
         page.wait_for_function("document.getElementById('st-index').textContent.startsWith('Index:')")
         page.click("#tab-links")
-        page.wait_for_selector("#col-in .rrow")
+        page.wait_for_selector("#col-out .rrow")
         page.screenshot(path=str(shots / "4-scuro-en-sinistra.png"))
         assert page.text_content("#btn-open") == "Open folder"
         browser.close()

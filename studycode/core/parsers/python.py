@@ -5,13 +5,20 @@ Cosa entra nell'indice:
 - variabili a livello di modulo e attributi di classe;
 - attributi assegnati come self.x dentro i metodi (attributi dell'istanza);
 - tutti gli import, con il nome che creano nel file;
-- tutte le chiamate, con la funzione o classe che le contiene.
+- tutte le chiamate, con la funzione o classe che le contiene;
+- gli usi per riferimento di nomi non locali: una funzione passata come argomento
+  (map(formatta, lista)), restituita, assegnata, usata come base o annotazione.
 
+Le variabili e costanti di modulo sono nodi come le funzioni: quello che sta a destra
+di `formatta = crea_formatter("CVE")` (chiamate e riferimenti) appartiene a `formatta`,
+così si vede l'arco "creata da". Una lambda assegnata a un nome è una funzione.
 Le variabili locali delle funzioni non entrano: renderebbero l'indice rumoroso.
 """
 from __future__ import annotations
 
+import builtins
 import re
+from collections import defaultdict
 
 import tree_sitter as ts
 import tree_sitter_python as tsp
@@ -24,6 +31,11 @@ _LANGUAGE = ts.Language(tsp.language())
 _PATTERN_TYPES = {"pattern_list", "tuple_pattern", "list_pattern", "list_splat_pattern"}
 _TYPE_NAME = re.compile(r"[A-Za-z_][\w.]*")
 _TYPE_WRAPPERS = {"Optional", "typing.Optional", "Final", "typing.Final", "Annotated", "typing.Annotated"}
+_DOTTED = re.compile(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*")
+_BUILTINS = frozenset(dir(builtins))
+_PARAM_PARENTS = {"parameters", "lambda_parameters", "typed_parameter"}
+_TARGET_WRAPPERS = {"pattern_list", "tuple_pattern", "list_pattern", "list_splat_pattern",
+                    "parenthesized_expression", "as_pattern_target"}
 
 
 def module_name_for(path: str) -> str | None:
@@ -42,7 +54,7 @@ class _Scope:
 
     def __init__(self, qualname="", kind="module", self_name=None, class_qualname=None):
         self.qualname = qualname
-        self.kind = kind                    # module | class | function
+        self.kind = kind                    # module | class | function | variable
         self.self_name = self_name          # primo parametro di un metodo ("self")
         self.class_qualname = class_qualname  # classe del metodo, per gli attributi self.x
 
@@ -63,6 +75,7 @@ class PythonParser:
         index.symbols = sorted(walker.symbols, key=lambda s: (s.line, s.col))
         index.imports = walker.imports
         index.calls = walker.calls
+        index.refs = walker.finish_refs()
         index.assigns = walker.assigns
         index.errors = count_errors(root)
         index.lines = walker.lines.line_count
@@ -79,6 +92,9 @@ class _Walker:
         self.assigns: list[Assign] = []
         self._ids: set[str] = set()
         self._seen_vars: set[tuple[str, str]] = set()  # (contenitore, nome) già registrati
+        self._refs: list[Call] = []
+        self._locals: dict[str, set[str]] = defaultdict(set)  # nomi locali per funzione
+        self._func_scopes: set[str] = set()
 
     # -- giro principale (iterativo: niente limiti di ricorsione) --------------
     def run(self, root) -> None:
@@ -107,10 +123,30 @@ class _Walker:
         if t == "import_from_statement":
             self._import_from(node, scope)
             return []
-        if t == "call":
+        if t == "identifier":
+            if not _is_binding(node):
+                self._ref(node, text_of(node), None, scope)
+            return []
+        if t == "attribute":
+            self._attribute(node, scope)
+        elif t == "call":
             self._call(node, scope)
         elif t == "assignment":
-            self._assignment(node, scope)
+            var_scope = self._assignment(node, scope)
+            if var_scope is not None:  # x = ...: ciò che sta a destra appartiene a x
+                right = node.child_by_field_name("right")
+                left = node.child_by_field_name("left")
+                return [(c, scope if c == left else var_scope) for c in node.named_children]
+        elif t in ("for_statement", "for_in_clause"):
+            self._bind(node.child_by_field_name("left"), scope)
+        elif t == "named_expression":
+            self._bind(node.child_by_field_name("name"), scope)
+        elif t == "as_pattern":
+            self._bind(node.child_by_field_name("alias"), scope)
+        elif t == "lambda":
+            self._bind(node.child_by_field_name("parameters"), scope)
+        elif t in ("global_statement", "nonlocal_statement"):
+            return []
         return [(c, scope) for c in node.named_children]
 
     # -- definizioni ---------------------------------------------------------
@@ -129,7 +165,7 @@ class _Walker:
             if bases_node is not None:
                 bases = [one_line(text_of(b), 120) for b in bases_node.named_children
                          if b.type != "keyword_argument"]
-                kids.append((bases_node, scope))  # le basi si valutano fuori dalla classe
+                kids.append((bases_node, _Scope(qualname, "class")))  # la classe "usa" le sue basi
             self._add(node, name_node, name, qualname, CLASS, scope,
                       signature=f"class {name}" + (f"({', '.join(bases)})" if bases else ""),
                       doc=_docstring(body), decorators=decorators, bases=bases)
@@ -152,12 +188,14 @@ class _Walker:
                     and "staticmethod" not in decorators:
                 self_name, class_qualname = params[0], scope.qualname
             inner = _Scope(qualname, "function", self_name, class_qualname)
+            self._func_scopes.add(qualname)
+            self._locals[qualname].update(p.lstrip("*") for p in params)
             for pname, ann in _param_annotations(params_node):
                 self._hint(node.start_point[0] + 1, qualname, pname, ann, "annotation")
-            # valori predefiniti e annotazioni si valutano fuori dalla funzione
+            # valori predefiniti e annotazioni: per il grafo appartengono alla funzione
             for extra in (params_node, ret):
                 if extra is not None:
-                    kids.append((extra, scope))
+                    kids.append((extra, inner))
         if body is not None:
             kids.append((body, inner))
         return kids
@@ -177,9 +215,25 @@ class _Walker:
         return sym
 
     # -- variabili e attributi --------------------------------------------------
-    def _assignment(self, node, scope: _Scope) -> None:
+    def _assignment(self, node, scope: _Scope) -> _Scope | None:
         if scope.kind in ("function", "module"):
             self._assign_hint(node, scope)
+        if scope.kind == "function":
+            self._bind(node.child_by_field_name("left"), scope)
+        var_scope = None
+        left = node.child_by_field_name("left")
+        right = node.child_by_field_name("right")
+        if scope.kind in ("module", "class") and left is not None and left.type == "identifier" \
+                and (right is None or right.type != "assignment"):
+            name = text_of(left)
+            var_scope = _Scope(f"{scope.qualname}.{name}" if scope.qualname else name, "variable")
+            if right is not None and right.type == "lambda":  # f = lambda x: ...  è una funzione
+                params = _param_names(right.child_by_field_name("parameters"))
+                self._add_var(node, left, name, scope.qualname, FUNCTION, params=params,
+                              signature=one_line(f"{name} = lambda {', '.join(params)}", 160))
+                self._func_scopes.add(var_scope.qualname)
+                self._locals[var_scope.qualname].update(p.lstrip("*") for p in params)
+                return var_scope
         targets = []
         current = node
         while current is not None and current.type == "assignment":  # a = b = 1
@@ -199,6 +253,7 @@ class _Walker:
                     if obj is not None and attr is not None and obj.type == "identifier" \
                             and text_of(obj) == scope.self_name:
                         self._add_var(node, attr, text_of(attr), scope.class_qualname, ATTRIBUTE)
+        return var_scope
 
     def _assign_hint(self, node, scope: _Scope) -> None:
         """Ricorda `x = Classe(...)` e `x: Classe` per capire più avanti su cosa si chiama x.metodo()."""
@@ -224,15 +279,79 @@ class _Walker:
         if value:
             self.assigns.append(Assign(self.path, line, scope, name, value, kind))
 
-    def _add_var(self, node, name_node, name, container: str, kind: str) -> None:
+    def _add_var(self, node, name_node, name, container: str, kind: str, **extra) -> None:
         key = (container, name)
         if key in self._seen_vars:
             return  # conta solo la prima assegnazione
         self._seen_vars.add(key)
         qualname = f"{container}.{name}" if container else name
         stmt = node.parent if node.parent is not None and node.parent.type == "expression_statement" else node
-        self._add(stmt, name_node, name, qualname, kind, _Scope(container),
-                  signature=one_line(text_of(stmt), 160))
+        extra.setdefault("signature", one_line(text_of(stmt), 160))
+        self._add(stmt, name_node, name, qualname, kind, _Scope(container), **extra)
+
+    # -- riferimenti ------------------------------------------------------------
+    def _bind(self, target, scope: _Scope) -> None:
+        """Nomi che diventano locali della funzione (assegnazioni, for, with ... as, :=, lambda)."""
+        if target is None or scope.kind not in ("function", "variable"):
+            return
+        stack = [target]
+        while stack:
+            n = stack.pop()
+            if n.type == "identifier":
+                self._locals[scope.qualname].add(text_of(n))
+            elif n.type in _TARGET_WRAPPERS or n.type in _PARAM_PARENTS or n.type in (
+                    "default_parameter", "typed_default_parameter", "dictionary_splat_pattern"):
+                if n.type in ("default_parameter", "typed_default_parameter"):
+                    name = n.child_by_field_name("name")
+                    if name is not None:
+                        stack.append(name)
+                else:
+                    stack.extend(n.named_children)
+
+    def _ref(self, node, name: str, receiver: str | None, scope: _Scope) -> None:
+        if receiver is None and name in _BUILTINS:
+            return
+        line, col = self.lines.start(node)
+        _, end_col = self.lines.end(node)
+        text = f"{receiver}.{name}" if receiver else name
+        self._refs.append(Call(self.path, line, col, end_col, text, name, receiver, scope.qualname, "ref"))
+
+    def _attribute(self, node, scope: _Scope) -> None:
+        parent = node.parent
+        if parent is not None and parent.type == "attribute" and parent.child_by_field_name("object") == node:
+            return  # fa parte di una catena più lunga: la registra il nodo esterno
+        if parent is not None and parent.type == "call" and parent.child_by_field_name("function") == node:
+            return  # è una chiamata: la registra _call
+        text = text_of(node)
+        if not _DOTTED.fullmatch(text):
+            return
+        obj = node.child_by_field_name("object")
+        attr = node.child_by_field_name("attribute")
+        head = _head_identifier(node)
+        if head is not None:
+            self._ref(head, text_of(head), None, scope)  # usare x.y è anche usare x
+        if obj is not None and attr is not None:
+            self._ref(node, text_of(attr), one_line(text_of(obj), 200), scope)
+
+    def finish_refs(self) -> list[Call]:
+        """Toglie i riferimenti a nomi locali della funzione (o delle funzioni che la contengono)."""
+        out = []
+        for ref in self._refs:
+            if ref.receiver is None:
+                q = ref.caller
+                local = False
+                while q:
+                    if q in self._func_scopes and ref.name in self._locals.get(q, ()):
+                        local = True
+                        break
+                    q = q.rpartition(".")[0]
+                if local:
+                    continue
+            elif ref.receiver.split(".")[0] in self._locals.get(ref.caller, ()) \
+                    and ref.receiver.split(".")[0] not in ("self", "cls"):
+                continue  # x.y con x locale: il tipo di x non è noto, sarebbe solo rumore
+            out.append(ref)
+        return out
 
     # -- import -------------------------------------------------------------
     def _import(self, node, scope: _Scope) -> None:
@@ -278,6 +397,48 @@ class _Walker:
         _, end_col = self.lines.end(fn)
         self.calls.append(Call(self.path, line, col, end_col, one_line(text_of(fn), 200),
                                name, receiver, scope.qualname))
+        if fn.type == "attribute" and receiver and _DOTTED.fullmatch(receiver):
+            head = _head_identifier(fn)
+            if head is not None:  # x.metodo(): anche x è usato
+                self._ref(head, text_of(head), None, scope)
+
+
+def _head_identifier(node):
+    """L'identificatore più a sinistra di una catena a.b.c."""
+    while node is not None and node.type == "attribute":
+        node = node.child_by_field_name("object")
+    return node if node is not None and node.type == "identifier" else None
+
+
+def _is_binding(node) -> bool:
+    """True se l'identificatore definisce un nome invece di usarlo (o è gestito altrove)."""
+    p = node.parent
+    if p is None:
+        return True
+    t = p.type
+    if t in ("attribute", "global_statement", "nonlocal_statement", "dotted_name", "aliased_import",
+             "as_pattern_target", "keyword_separator") or t in _PARAM_PARENTS:
+        return True
+    if t == "call" and p.child_by_field_name("function") == node:
+        return True
+    if t in ("list_splat_pattern", "dictionary_splat_pattern") and p.parent is not None \
+            and p.parent.type in _PARAM_PARENTS:
+        return True
+    if t in ("function_definition", "class_definition", "keyword_argument", "default_parameter",
+             "typed_default_parameter", "named_expression") and p.child_by_field_name("name") == node:
+        return True
+    if p.child_by_field_name("alias") == node:
+        return True
+    # a sinistra di un'assegnazione o di un for, anche dentro (a, b) = ...
+    child, q = node, p
+    while q is not None:
+        if q.type in ("assignment", "augmented_assignment", "for_statement", "for_in_clause") \
+                and q.child_by_field_name("left") == child:
+            return True
+        if q.type not in _TARGET_WRAPPERS:
+            return False
+        child, q = q, q.parent
+    return False
 
 
 def _flatten_targets(node):

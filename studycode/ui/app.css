@@ -11,6 +11,7 @@
   --accent:#2c4fa3; --accent-ink:#ffffff; --accent-soft:#e6ecf8; --hover:#edf0f5;
   --ok:#1f7a4d; --warn:#9a5b00; --danger:#b3261e;
   --in:#2c4fa3; --in-soft:#e6ecf8; --out:#1f7a4d;
+  --use:#7a4bb0; --use-soft:#f1eaf8; --ok-soft:#e5f2eb;
   --f-body:"IBM Plex Sans",system-ui,"Segoe UI",sans-serif;
   --f-mono:"IBM Plex Mono",Consolas,ui-monospace,monospace;
   --tree-w:300px; --rel-h:220px;
@@ -21,6 +22,7 @@
   --accent:#8fa9ec; --accent-ink:#0f1520; --accent-soft:#1f2a42; --hover:#1e2532;
   --ok:#5cc28f; --warn:#e0a54a; --danger:#f2a097;
   --in:#8fa9ec; --in-soft:#1f2a42; --out:#5cc28f;
+  --use:#c4a2ec; --use-soft:#2c2340; --ok-soft:#1b3328;
   color-scheme:dark;
 }
 *{box-sizing:border-box}
@@ -141,14 +143,24 @@ code{font-family:var(--f-mono);font-size:12.5px}
 .col:last-child .col-title .arrow{color:var(--out)}
 .col-list{flex:1;overflow:auto;padding-bottom:6px}
 .col-list .empty{padding:2px 14px;font-size:12px;color:var(--muted);font-style:italic}
-.rrow{display:grid;grid-template-columns:14px 62px minmax(0,1fr) auto;gap:0 6px;align-items:baseline;width:100%;padding:3px 10px 3px calc(8px + var(--depth,0) * 16px);border:0;background:none;text-align:left;cursor:pointer;font-size:12.5px}
+.rrow{display:grid;grid-template-columns:14px 84px minmax(0,1fr) auto;gap:0 8px;align-items:baseline;width:100%;padding:3px 10px 3px calc(8px + var(--depth,0) * 16px);border:0;background:none;text-align:left;cursor:pointer;font-size:12.5px}
 .rrow:hover,.rrow:focus-visible{background:var(--hover)}
 .rrow .tw{font-size:9px;color:var(--muted);border:0;background:none;padding:0;cursor:pointer;width:14px;text-align:center}
 .rrow .tw:empty{cursor:default}
+.rel{justify-self:start;padding:0 7px;border-radius:3px;font-size:10.5px;white-space:nowrap;background:var(--hover);color:var(--muted)}
+.rel.creata_da,.rel.crea{background:var(--accent-soft);color:var(--accent);font-weight:600}
+.rel.usa,.rel.usata_da{background:var(--use-soft);color:var(--use)}
+.rel.chiama,.rel.chiamata_da{background:var(--ok-soft);color:var(--ok)}
+.rel.estende,.rel.estesa_da,.rel.importa{background:var(--hover);color:var(--ink)}
+.rrow .main{display:flex;align-items:baseline;gap:8px;min-width:0}
+.rrow .mod{font-family:var(--f-mono);font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:0 1 auto;min-width:0}
+.rrow .mod::before{content:"· "}
+.rrow .mod:empty{display:none}
 .focus .kind,.rrow .kind{font-family:var(--f-mono);font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
-.focus .kind.class,.rrow .kind.class{color:var(--accent)}
-.focus .kind.function,.focus .kind.method,.rrow .kind.function,.rrow .kind.method{color:var(--ok)}
-.rrow .nm{font-family:var(--f-mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.focus .kind.class{color:var(--accent)}
+.focus .kind.function,.focus .kind.method{color:var(--ok)}
+.focus .kind.variable,.focus .kind.attribute{color:var(--use)}
+.rrow .nm{font-family:var(--f-mono);font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:0 1 auto;min-width:0}
 .rrow.ext .nm{color:var(--muted)}
 .rrow .meta{display:flex;gap:6px;align-items:baseline;white-space:nowrap;font-family:var(--f-mono);font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
 .rrow .loop{font-family:var(--f-body);font-style:italic}
@@ -158,11 +170,12 @@ code{font-family:var(--f-mono);font-size:12.5px}
 .conf.external,.conf.unknown{border-style:dashed}
 .links-note{margin:0;padding:4px 14px 6px;font-size:12px}
 .links-note:empty{display:none}
-.cm-callsite{background:var(--in-soft);border-bottom:1px solid var(--in)}
+.cm-callsite{background:var(--ok-soft);border-bottom:1px solid var(--out)}
 .cm-focus{background:var(--accent-soft);border-bottom:2px solid var(--accent)}
 .node .rel-mark{margin-left:auto;display:flex;gap:3px;font-family:var(--f-mono);font-size:10px}
 .node .rel-mark .in{color:var(--in)}
 .node .rel-mark .out{color:var(--out)}
+.node .rel-mark .here{color:var(--accent)}
 
 /* --- albero --- */
 .tree{flex:1;overflow:auto;padding:6px 0 16px;font-size:13px}
