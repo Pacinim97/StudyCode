@@ -56,10 +56,10 @@ def test_method_on_freshly_built_object():
     assert (res.confidence, [t.qualname for t in res.targets]) == (CERTAIN, ["S.stampa"])
 
 
-def test_ambiguous_method_is_probable_with_all_candidates(built):
+def test_type_from_classmethod_return(built):
+    # p = Prodotto.gratis("acqua"): gratis restituisce cls(...), quindi p è un Prodotto (M3.3)
     conf, targets, _ = resolved(built, "main.py", "p.descrivi")
-    assert conf == PROBABLE
-    assert targets == ["Base.descrivi", "Prodotto.descrivi"]
+    assert (conf, targets) == (CERTAIN, ["Prodotto.descrivi"])
 
 
 def test_external_calls(built):
@@ -89,7 +89,7 @@ def test_callees_grouped_and_ordered(built):
     rel = r.relations(ix.symbol("main.py::avvia"), "main.py")
     kinds = [(g["confidence"], [t["qualname"] for t in g["nodes"]] or g["label"]) for g in rel["before"]]
     assert kinds[0] == (CERTAIN, ["Carrello"])
-    assert (PROBABLE, ["Base.descrivi", "Prodotto.descrivi"]) in kinds
+    assert (CERTAIN, ["Prodotto.descrivi"]) in kinds
     assert kinds[-1] == (EXTERNAL, "print")
 
 
@@ -304,3 +304,43 @@ def test_broken_annotation_file_is_ignored(tmp_path):
     assert ann_store.load(Workspace(tmp_path)) == []
     (tmp_path / ".studycode" / "annotazioni.json").write_text("non è json", encoding="utf-8")
     assert ann_store.load(Workspace(tmp_path)) == []
+
+
+# --- M3.3: tipi dedotti da ciò che le funzioni restituiscono -------------------------
+
+@pytest.mark.parametrize("folder,path,text,expected", [
+    ("py_tipi", "uso.py", "a.totale", (CERTAIN, ["Carrello.totale"])),      # -> "Carrello" vince su return ignoto
+    ("py_tipi", "uso.py", "b.totale", (CERTAIN, ["Carrello.totale"])),      # c = Carrello(); return c
+    ("py_tipi", "uso.py", "c.totale", (CERTAIN, ["Carrello.totale"])),      # return crea_carrello()
+    ("py_tipi", "uso.py", "d.totale", (CERTAIN, ["Carrello.totale"])),      # classmethod: return cls()
+    ("py_tipi", "uso.py", "e.totale", (CERTAIN, ["Carrello.totale"])),      # Carrello().aggiungi(): return self
+    ("py_tipi", "uso.py", "crea_carrello().aggiungi(2).totale", (CERTAIN, ["Carrello.totale"])),
+    ("py_tipi", "uso.py", "f.totale", (PROBABLE, ["Carrello.totale"])),     # Ordine oppure Carrello
+    ("py_tipi", "uso.py", "g.conferma", (CERTAIN, ["Ordine.conferma"])),    # lambda: Ordine()
+    ("py_tipi", "uso.py", "g.carrello.totale", (CERTAIN, ["Carrello.totale"])),  # self.carrello = Carrello()
+    ("py_tipi", "modelli.py", "self.carrello.totale", (CERTAIN, ["Carrello.totale"])),
+    ("js_tipi", "uso.js", "a.totale", (CERTAIN, ["Carrello.totale"])),      # return new Carrello()
+    ("js_tipi", "uso.js", "b.conferma", (CERTAIN, ["Ordine.conferma"])),    # () => new Ordine()
+    ("js_tipi", "uso.js", "c.totale", (CERTAIN, ["Carrello.totale"])),      # @returns {Carrello}
+    ("js_tipi", "uso.js", "d.totale", (CERTAIN, ["Carrello.totale"])),      # static vuoto()
+    ("js_tipi", "uso.js", "e.totale", (CERTAIN, ["Carrello.totale"])),      # new Carrello().aggiungi(): return this
+    ("js_tipi", "uso.js", "crea().aggiungi(2).totale", (CERTAIN, ["Carrello.totale"])),
+    ("js_tipi", "uso.js", "b.carrello.totale", (CERTAIN, ["Carrello.totale"])),  # this.carrello = new Carrello()
+    ("js_tipi", "modelli.js", "this.carrello.totale", (CERTAIN, ["Carrello.totale"])),
+])
+def test_inferred_types(folder, path, text, expected):
+    ix, r = _built(folder)
+    call = next(c for c in ix.file(path).calls if c.text == text)
+    res = r.resolve(call)
+    assert (res.confidence, [t.qualname for t in res.targets]) == expected
+
+
+def test_recursive_returns_do_not_loop(tmp_path):
+    (tmp_path / "r.py").write_text("def a():\n    return b()\n\ndef b():\n    return a()\n\n"
+                                   "def c():\n    x = a()\n    x.m()\n", encoding="utf-8")
+    indexer = Indexer()
+    indexer.start(Workspace(tmp_path))
+    indexer.wait(10)
+    r = Resolver(indexer.index)
+    call = next(c for c in indexer.index.file("r.py").calls if c.text == "x.m")
+    assert r.resolve(call).confidence in (UNKNOWN, PROBABLE)

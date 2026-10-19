@@ -108,6 +108,7 @@ class _Walker:
         self._seen: set[tuple[str, str]] = set()
         self._locals: dict[str, set[str]] = defaultdict(set)
         self._func_scopes: set[str] = set()
+        self._sym_by_qual: dict[str, Symbol] = {}
 
     def run(self, root) -> None:
         stack = [(root, _Scope())]
@@ -151,6 +152,11 @@ class _Walker:
                 return special
         elif t in _FUNC_VALUES:  # callback anonima: i parametri sono locali di chi la contiene
             self._bind(node.child_by_field_name("parameters") or node.child_by_field_name("parameter"), scope)
+        elif t == "return_statement" and scope.kind == "function" and node.named_children:
+            sym = self._sym_by_qual.get(scope.qualname)
+            hint = _value_hint(node.named_children[0])
+            if sym is not None and hint and hint not in sym.returns:
+                sym.returns.append(hint)
         elif t == "catch_clause":
             self._bind(node.child_by_field_name("parameter"), scope)
         elif t in ("for_in_statement",):
@@ -171,6 +177,7 @@ class _Walker:
                      line=line, col=col, end_line=end_line, end_col=end_col,
                      name_line=name_line, name_col=name_col, parent=scope.qualname, **extra)
         self.symbols.append(sym)
+        self._sym_by_qual[qualname] = sym
         return sym
 
     def _function(self, node, name_node, scope: _Scope, name: str | None = None,
@@ -193,6 +200,14 @@ class _Walker:
             sig = f"{prefix}function {name}({', '.join(params)})"
         sym = self._add(span or node, name_node or node, name, kind, scope, signature=one_line(sig, 200),
                         doc=_jsdoc(span or node), params=params, is_async=is_async)
+        ann = _jsdoc_returns(span or node)
+        if ann:
+            sym.returns.append("ann:" + ann)
+        body_node = node.child_by_field_name("body")
+        if node.type == "arrow_function" and body_node is not None and body_node.type != "statement_block":
+            hint = _value_hint(body_node)  # () => new Ordine()
+            if hint:
+                sym.returns.append(hint)
         inner = _Scope(sym.qualname, "function",
                        scope.qualname if kind == METHOD else scope.class_qualname)
         self._func_scopes.add(sym.qualname)
@@ -322,14 +337,10 @@ class _Walker:
         """const c = new Carrello() / const c = Carrello.crea(): indizio sul tipo di c."""
         if value is None:
             return
-        fn = None
-        if value.type == "new_expression":
-            fn = value.child_by_field_name("constructor")
-        elif value.type == "call_expression":
-            fn = value.child_by_field_name("function")
-        if fn is not None and _DOTTED.fullmatch(text_of(fn)):
+        hint = _value_hint(value)
+        if hint and hint.startswith("call:"):  # const c = new Carrello() / crea() / new Carrello().aggiungi(1)
             self.assigns.append(Assign(self.path, decl.start_point[0] + 1, scope.qualname, name,
-                                       text_of(fn), "call"))
+                                       hint[5:], "call"))
 
     def _assignment(self, node, scope: _Scope):
         """exports.x = ..., module.exports = ..., this.x = ... nel costruttore."""
@@ -371,6 +382,10 @@ class _Walker:
                     span = node.parent if node.parent is not None else node
                     self._add(span, prop, text_of(prop), ATTRIBUTE, _Scope(scope.class_qualname, "class"),
                               signature=one_line(text_of(span), 160))
+                hint = _value_hint(right)
+                if hint and hint.startswith("call:"):  # this.carrello = new Carrello()
+                    self.assigns.append(Assign(self.path, node.start_point[0] + 1, scope.class_qualname,
+                                               text_of(prop), hint[5:], "attr"))
                 return [(right, scope)]
         if left.type == "identifier" and scope.kind in ("function", "variable"):
             return [(right, scope)]  # assegnare a una variabile non è "usarla"
@@ -558,6 +573,51 @@ class _Walker:
             if not local:
                 out.append(ref)
         return out
+
+
+def _value_hint(value) -> str | None:
+    """Che cosa produce un'espressione: new X() / f() -> "call:...", this -> "self", x -> "var:x"."""
+    if value is None:
+        return None
+    while value.type == "parenthesized_expression" and value.named_children:
+        value = value.named_children[0]
+    if value.type == "await_expression" and value.named_children:
+        value = value.named_children[-1]
+    fn = None
+    if value.type == "new_expression":
+        fn = value.child_by_field_name("constructor")
+    elif value.type == "call_expression":
+        fn = value.child_by_field_name("function")
+    elif value.type == "this":
+        return "self"
+    elif value.type == "identifier":
+        return "var:" + text_of(value)
+    if fn is not None and fn.type in ("identifier", "member_expression"):
+        text = one_line(text_of(fn), 200)
+        if len(text) < 200:
+            return "call:" + text
+    return None
+
+
+_JSDOC_RETURNS = re.compile(r"@returns?\s*\{\s*([^}]+?)\s*\}")
+
+
+def _jsdoc_returns(node) -> str | None:
+    """@returns {Carrello} nel commento JSDoc: il tipo restituito (solo un nome semplice)."""
+    target = node.parent if node.parent is not None and node.parent.type == "export_statement" else node
+    prev = target.prev_named_sibling
+    if prev is None or prev.type != "comment":
+        return None
+    m = _JSDOC_RETURNS.search(text_of(prev))
+    if not m:
+        return None
+    parts = [p.strip() for p in m.group(1).split("|") if p.strip() not in ("null", "undefined", "")]
+    if len(parts) != 1:
+        return None
+    t = parts[0]
+    if t.startswith("Promise<") and t.endswith(">"):
+        t = t[8:-1].strip()
+    return t if _DOTTED.fullmatch(t) else None
 
 
 def _require_spec(value) -> str | None:

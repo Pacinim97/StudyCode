@@ -38,7 +38,8 @@ NODES = (CLASS, FUNCTION, METHOD, VARIABLE)  # cosa può indicare un nome di pri
 _DOTTED = re.compile(r"^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*$")
 _JS_EXTS = ("", ".js", ".mjs", ".cjs", ".jsx", "/index.js", "/index.mjs", "/index.cjs", "/index.jsx")
 _INIT_NAMES = ("__init__", "constructor")
-_CONSTRUCTED = re.compile(r"^([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\(.*\)$")
+_IDENT = re.compile(r"^[A-Za-z_$][\w$]*$")
+_MAX_DEPTH = 12
 MAX_CANDIDATES = 8
 MAX_CALLERS = 300
 
@@ -65,6 +66,8 @@ class Resolver:
     def _reset(self) -> None:
         self._cache: dict[tuple, Resolution] = {}
         self._decorated: dict[str, list] | None = None   # nome del decoratore -> simboli decorati
+        self._ret_cache: dict[str, list] = {}             # funzione -> classi che restituisce
+        self._ret_busy: set[str] = set()
         self._annotations: dict[tuple, list] | None = None
         self._qual: dict[str, dict[str, Symbol]] = {}
         self._modules: dict[str, list[FileIndex]] | None = None
@@ -270,17 +273,147 @@ class Resolver:
                 return s
         return None
 
-    def _type_of(self, fi: FileIndex, var: str, scope: str, line: int) -> list[Symbol]:
-        """Le classi che una variabile contiene, se il codice lo dice (costruttore o annotazione)."""
+    # -- tipi dedotti (M3.3) -------------------------------------------------------------
+    # Il tipo di un valore si ricava da ciò che il codice dice: costruttori, annotazioni,
+    # e da cosa restituiscono le funzioni (return X(), return self, -> X, @returns {X}),
+    # anche in catena: crea().aggiungi(2).totale(), self.carrello.totale().
+    def _type_of(self, fi: FileIndex, var: str, scope: str, line: int, depth: int = 0) -> list[Symbol]:
+        """Le classi che una variabile contiene, se il codice lo dice."""
+        if depth > _MAX_DEPTH:
+            return []
         parts = scope.split(".") if scope else []
         for i in range(len(parts), -1, -1):
             sc = ".".join(parts[:i])
-            hints = [a for a in fi.assigns if a.scope == sc and a.name == var and a.line <= line]
+            hints = [a for a in fi.assigns if a.kind in ("call", "annotation") and a.scope == sc
+                     and a.name == var and a.line <= line]
             if not hints:
                 continue
             hint = max(hints, key=lambda a: a.line)  # l'ultima assegnazione prima della chiamata
-            return [s for s in self._resolve_dotted(fi, hint.value, sc) if s.kind == CLASS]
+            if hint.kind == "annotation":
+                return [s for s in self._resolve_dotted(fi, hint.value, sc) if s.kind == CLASS]
+            ctx = self._by_qual(fi).get(sc) if sc else None
+            return self._call_result(fi, hint.value, sc, ctx, depth + 1)
         return []
+
+    def _returns_of(self, fn: Symbol, depth: int = 0) -> list[Symbol]:
+        """Le classi degli oggetti che una funzione restituisce."""
+        if depth > _MAX_DEPTH:
+            return []
+        cached = self._ret_cache.get(fn.id)
+        if cached is not None:
+            return cached
+        if fn.id in self._ret_busy:  # ricorsione: f restituisce f()
+            return []
+        self._ret_busy.add(fn.id)
+        try:
+            fi = self.ix.file(fn.path)
+            annotated, found = [], []
+            for hint in (fn.returns if fi is not None else []):
+                kind, _, value = hint.partition(":")
+                if kind == "ann":  # -> Carrello / @returns {Carrello}: vale più del resto
+                    annotated += [s for s in self._resolve_dotted(fi, value, fn.qualname) if s.kind == CLASS]
+                elif kind == "call":  # return Carrello() / return crea() / return cls()
+                    found += self._call_result(fi, value, fn.qualname, fn, depth + 1)
+                elif kind == "self" and fn.kind == METHOD:  # return self / return this
+                    cls = self._enclosing_class(fi, fn.parent)
+                    if cls is not None:
+                        found.append(cls)
+                elif kind == "var":  # c = Carrello(); return c
+                    found += self._type_of(fi, value, fn.qualname, fn.end_line, depth + 1)
+            result = _uniq(annotated or found)
+        finally:
+            self._ret_busy.discard(fn.id)
+        self._ret_cache[fn.id] = result
+        return result
+
+    def _call_result(self, fi: FileIndex, callee: str, scope: str, ctx: Symbol | None, depth: int) -> list[Symbol]:
+        """Le classi del valore prodotto da callee(...): una classe (costruttore) o ciò che la funzione restituisce."""
+        if depth > _MAX_DEPTH:
+            return []
+        callee = callee.strip()
+        if callee.startswith("new "):
+            callee = callee[4:].strip()
+        out: list[Symbol] = []
+        for target in self._eval_callable(fi, callee, scope, ctx, depth + 1):
+            if target.kind == CLASS:
+                out.append(target)
+            elif target.kind in (FUNCTION, METHOD):
+                out += self._returns_of(target, depth + 1)
+        return _uniq(out)
+
+    def _eval_callable(self, fi: FileIndex, expr: str, scope: str, ctx: Symbol | None, depth: int) -> list[Symbol]:
+        """A cosa porta l'espressione che viene chiamata: 'crea', 'Carrello.vuoto', 'crea().aggiungi'."""
+        if depth > _MAX_DEPTH or not expr:
+            return []
+        if ctx is not None and ctx.kind == METHOD and "classmethod" in ctx.decorators \
+                and ctx.params and expr == ctx.params[0]:  # cls(...) in un classmethod
+            cls = self._enclosing_class(fi, ctx.qualname)
+            return [cls] if cls is not None else []
+        if _DOTTED.match(expr):
+            got = self._resolve_dotted(fi, expr, scope)
+            if got:
+                return got
+        base, name = _split_member(expr)
+        if base is None:
+            return []
+        out: list[Symbol] = []
+        for cls in self._instance_types(fi, base, scope, ctx, depth + 1):
+            out += self._find_member(cls, name)
+        return _uniq(out)
+
+    def _instance_types(self, fi: FileIndex, expr: str, scope: str, ctx: Symbol | None, depth: int) -> list[Symbol]:
+        """Le classi del valore di un'espressione: x, self, this, crea(), new X(), a.b.c, f().g()."""
+        if depth > _MAX_DEPTH or not expr:
+            return []
+        expr = expr.strip()
+        if expr == "this" and fi.language == "javascript":
+            cls = self._enclosing_class(fi, scope)
+            return [cls] if cls is not None else []
+        if fi.language == "python" and ctx is not None and ctx.kind == METHOD and ctx.params \
+                and expr == ctx.params[0] and not {"staticmethod", "classmethod"} & set(ctx.decorators):
+            cls = self._enclosing_class(fi, ctx.qualname)  # self
+            return [cls] if cls is not None else []
+        callee = _split_call(expr)
+        if callee is not None:  # qualcosa(...)
+            return self._call_result(fi, callee, scope, ctx, depth + 1)
+        if _IDENT.match(expr):
+            return self._type_of(fi, expr, scope, 10 ** 9, depth + 1)
+        base, name = _split_member(expr)
+        if base is None:
+            return []
+        out: list[Symbol] = []
+        for cls in self._instance_types(fi, base, scope, ctx, depth + 1):  # obj.attributo
+            out += self._attr_types(cls, name, depth + 1)
+        return _uniq(out)
+
+    def _attr_types(self, cls: Symbol, attr: str, depth: int, seen=None) -> list[Symbol]:
+        """Il tipo di un attributo: self.carrello = Carrello() / this.carrello = new Carrello()."""
+        seen = seen or set()
+        if depth > _MAX_DEPTH or cls.id in seen:
+            return []
+        seen.add(cls.id)
+        fi = self.ix.file(cls.path)
+        if fi is None:
+            return []
+        out: list[Symbol] = []
+        for hint in fi.assigns:
+            if hint.kind == "attr" and hint.scope == cls.qualname and hint.name == attr:
+                ctx = self._by_qual(fi).get(f"{cls.qualname}.__init__") or self._by_qual(fi).get(f"{cls.qualname}.constructor")
+                out += self._call_result(fi, hint.value, cls.qualname, ctx, depth + 1)
+        if not out:
+            for base in self.bases(cls):
+                out += self._attr_types(base, attr, depth + 1, seen)
+        return _uniq(out)
+
+    def _members_of_types(self, types: list[Symbol], name: str) -> Resolution | None:
+        """Il metodo `name` sulle classi possibili: certo se il tipo è uno solo, probabile se sono più."""
+        got: list[Symbol] = []
+        for cls in types:
+            got += self._find_member(cls, name)
+        got = _uniq(got)
+        if not got:
+            return None
+        return Resolution(got, CERTAIN if len(types) == 1 else PROBABLE)
 
     # -- oggetti e dizionari --------------------------------------------------------
     def _member_of(self, owner: Symbol, name: str) -> list[Symbol]:
@@ -431,12 +564,10 @@ class Resolver:
         q = self._by_qual(fi)
         in_method = caller is not None and caller.kind == METHOD
         if recv is None or "." not in recv:
-            typed = self._type_of(fi, recv, scope, call.line) if recv else []
-            if typed:  # c = Carrello() ... c.aggiungi()  /  animale: Cane ... animale.parla()
-                for cls in typed:
-                    got = self._find_member(cls, name)
-                    if got:
-                        return Resolution(got, CERTAIN)
+            typed = self._type_of(fi, recv, scope, call.line) if recv and _IDENT.match(recv) else []
+            res = self._members_of_types(typed, name) if typed else None
+            if res is not None:  # c = Carrello() ... c.aggiungi()  /  animale: Cane ... animale.parla()
+                return res
         if fi.language == "javascript" and recv in ("this", "super"):  # this.m() / super.m()
             cls = self._enclosing_class(fi, scope)
             if cls is not None:
@@ -493,13 +624,10 @@ class Resolver:
             head = recv.split(".")[0]
             if head in (JS_GLOBALS if fi.language == "javascript" else BUILTINS) and head not in q:  # str.join(), dict.fromkeys()...
                 return Resolution([], EXTERNAL, call.text)
-        made = _CONSTRUCTED.match(recv)
-        if made:  # Classe(...).metodo(): l'oggetto è appena stato creato da quella classe
-            for owner in self._resolve_dotted(fi, made.group(1), scope):
-                if owner.kind == CLASS:
-                    got = self._find_member(owner, name)
-                    if got:
-                        return Resolution(got, CERTAIN)
+        # Classe(...).m(), crea().m(), self.carrello.m(), x.y.m(): tipo dedotto dal codice
+        res = self._members_of_types(self._instance_types(fi, recv, scope, caller, 0), name)
+        if res is not None:
+            return res
         # oggetto.metodo(): il tipo dell'oggetto non è noto
         return self._probable(name, (METHOD,), label=call.text)  # oggetto.f(): solo metodi
 
@@ -732,6 +860,62 @@ class Resolver:
                 node = max(inside, key=lambda s: (s.line, s.col))
                 return dict(self.relations(node, path), indexed=True, reason="scope")
             return dict(self.relations(None, path), indexed=True, reason="module")
+
+def _uniq(symbols: list[Symbol]) -> list[Symbol]:
+    seen, out = set(), []
+    for s in symbols:
+        if s.id not in seen:
+            seen.add(s.id)
+            out.append(s)
+    return out
+
+
+def _split_call(expr: str) -> str | None:
+    """'crea(1, (2))' -> 'crea'; 'new X()' -> 'new X'; None se non finisce con una chiamata."""
+    if not expr.endswith(")"):
+        return None
+    depth, quote = 0, None
+    for i in range(len(expr) - 1, -1, -1):
+        ch = expr[i]
+        if quote:
+            if ch == quote:
+                quote = None
+            continue
+        if ch in "\"'`":
+            quote = ch
+        elif ch in ")]}":
+            depth += 1
+        elif ch in "([{":
+            depth -= 1
+            if depth == 0:
+                callee = expr[:i].strip()
+                return callee or None
+    return None
+
+
+def _split_member(expr: str) -> tuple[str | None, str | None]:
+    """'a.b(c).d' -> ('a.b(c)', 'd'): l'ultimo accesso a membro fuori da parentesi e stringhe."""
+    depth, quote = 0, None
+    for i in range(len(expr) - 1, -1, -1):
+        ch = expr[i]
+        if quote:
+            if ch == quote:
+                quote = None
+            continue
+        if ch in "\"'`":
+            quote = ch
+        elif ch in ")]}":
+            depth += 1
+        elif ch in "([{":
+            depth -= 1
+        elif ch == "." and depth == 0:
+            name = expr[i + 1:].strip()
+            base = expr[:i].strip()
+            if base and _IDENT.match(name):
+                return base, name
+            return None, None
+    return None, None
+
 
 def _site(call: Call) -> dict:
     return {"path": call.path, "line": call.line, "col": call.col, "end_col": call.end_col,

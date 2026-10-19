@@ -5,7 +5,7 @@ la struttura del progetto di lato e, sotto, le relazioni tra le funzioni anche
 tra moduli diversi. Funziona offline, non usa la rete e non richiede privilegi
 di amministratore.
 
-Stato: **M3.2**. Grafo delle dipendenze per Python e JavaScript, con
+Stato: **M3.3**. Grafo delle dipendenze per Python e JavaScript, con
 **Prima → nodo → Dopo**: per ogni funzione, classe o costante si vede da cosa
 dipende (chi la crea, cosa chiama, cosa usa) e chi la usa, in qualsiasi modulo.
 Base: M1 (cartella, albero, codice, lettura/modifica) e M2 (indice dei simboli,
@@ -145,6 +145,26 @@ Con il cursore su `formattaCVE` il pannello mostra:
 - **Decoratori** (Python): `@registra def speciale()` dà l'arco *decorata da*
   (Prima) e, dal lato del decoratore, *decora* (Dopo).
 
+### Tipi dedotti dal codice (M3.3)
+
+Per collegare `oggetto.metodo()` serve sapere di che classe è `oggetto`.
+StudyCode lo ricava da quello che il codice dice, anche in catena:
+
+- costruttori: `c = Carrello()`, `const c = new Carrello()`;
+- annotazioni: `animale: Cane`, `def crea() -> Carrello`, JSDoc `@returns {Carrello}`;
+- cosa restituiscono le funzioni: `return Carrello()`, `return new Carrello()`,
+  `return crea()` (si segue la funzione chiamata), `return c` (con `c` di tipo
+  noto), `return self` / `return this`, `return cls(...)` nei classmethod, il
+  corpo di una arrow function o di una lambda (`() => new Ordine()`);
+- attributi: `self.carrello = Carrello()` / `this.carrello = new Carrello()`, così
+  `self.carrello.totale()` e `ordine.carrello.totale()` sono collegati;
+- catene: `crea().aggiungi(2).totale()`, `Carrello().aggiungi(1)`.
+
+Se una funzione può restituire classi diverse (`return Ordine()` in un ramo,
+`return Carrello()` nell'altro) il collegamento è *probabile*. L'annotazione,
+quando c'è, vale più del resto. Le funzioni che si richiamano a vicenda non
+mandano in ciclo l'analisi.
+
 ### Annotazioni (modalità Modifica)
 
 Quando l'analisi non può sapere dove porta una chiamata (*dinamica*,
@@ -231,7 +251,7 @@ tests/               pytest + controllo interfaccia + fixtures/ (py_*, js_*, mio
 | M3 ✓ | grafo Prima → nodo → Dopo per Python e JavaScript, nodi ponte, catene |
 | V1.1 | funzioni e classi dentro l'albero |
 | M3.2 ✓ | funzioni dentro oggetti, chiamate dinamiche, decoratori, annotazioni |
-| M3.3 | tipo dedotto dai `return` (`-> Carrello`, `return new Carrello()`) |
+| M3.3 ✓ | tipi dedotti da return, annotazioni, attributi e catene di chiamate |
 | M4 | relazioni per Bash, Rust, Java, TypeScript (JavaScript anticipato in M3) |
 | M5 | stampa ed export PDF, `.exe` e installer |
 | V2 | analisi a runtime: chiamate reali registrate eseguendo programma o test (archi *osservati*) |

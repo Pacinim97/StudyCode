@@ -36,6 +36,10 @@ class Symbol:
     decorators: list[str] = field(default_factory=list)
     bases: list[str] = field(default_factory=list)
     is_async: bool = False
+    # cosa restituisce (per dedurre i tipi): "ann:Carrello" (annotazione / JSDoc),
+    # "call:Carrello" (return Carrello(...) / new Carrello()), "self" (return self/this),
+    # "var:c" (return c, con c di tipo noto)
+    returns: list[str] = field(default_factory=list)
 
     def contains(self, line: int, col: int) -> bool:
         if (line, col) < (self.line, self.col):
@@ -85,7 +89,7 @@ class Assign:
     scope: str            # qualname della funzione; "" = modulo
     name: str             # nome della variabile
     value: str            # espressione chiamata ("Carrello") o annotazione ("Cane")
-    kind: str             # "call" | "annotation"
+    kind: str             # "call" | "annotation" | "member" (oggetti) | "attr" (self.x = Classe())
 
     def to_dict(self) -> dict:
         return asdict(self)

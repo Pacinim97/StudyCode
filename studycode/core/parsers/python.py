@@ -95,6 +95,7 @@ class _Walker:
         self._refs: list[Call] = []
         self._locals: dict[str, set[str]] = defaultdict(set)  # nomi locali per funzione
         self._func_scopes: set[str] = set()
+        self._sym_by_qual: dict[str, Symbol] = {}
 
     # -- giro principale (iterativo: niente limiti di ricorsione) --------------
     def run(self, root) -> None:
@@ -145,6 +146,11 @@ class _Walker:
             self._bind(node.child_by_field_name("alias"), scope)
         elif t == "lambda":
             self._bind(node.child_by_field_name("parameters"), scope)
+        elif t == "return_statement" and scope.kind == "function" and node.named_children:
+            sym = self._sym_by_qual.get(scope.qualname)
+            hint = _value_hint(node.named_children[0], scope.self_name)
+            if sym is not None and hint and hint not in sym.returns:
+                sym.returns.append(hint)
         elif t in ("global_statement", "nonlocal_statement"):
             return []
         elif t == "dictionary" and scope.kind == "variable" and node.parent is not None \
@@ -207,9 +213,12 @@ class _Walker:
             sig = f"{'async ' if is_async else ''}def {name}{text_of(params_node) if params_node else '()'}"
             if ret is not None:
                 sig += f" -> {text_of(ret)}"
-            self._add(node, name_node, name, qualname, kind, scope,
-                      signature=one_line(sig), doc=_docstring(body), params=params,
-                      decorators=decorators, is_async=is_async)
+            fsym = self._add(node, name_node, name, qualname, kind, scope,
+                             signature=one_line(sig), doc=_docstring(body), params=params,
+                             decorators=decorators, is_async=is_async)
+            ann = _type_from_annotation(text_of(ret)) if ret is not None else None
+            if ann:
+                fsym.returns.append("ann:" + ann)
             self_name = None
             class_qualname = None
             if kind == METHOD and params and not params[0].startswith("*") \
@@ -240,6 +249,7 @@ class _Walker:
                      line=line, col=col, end_line=end_line, end_col=end_col,
                      name_line=name_line, name_col=name_col, parent=scope.qualname, **extra)
         self.symbols.append(sym)
+        self._sym_by_qual[qualname] = sym
         return sym
 
     # -- variabili e attributi --------------------------------------------------
@@ -259,6 +269,10 @@ class _Walker:
                 params = _param_names(right.child_by_field_name("parameters"))
                 self._add_var(node, left, name, scope.qualname, FUNCTION, params=params,
                               signature=one_line(f"{name} = lambda {', '.join(params)}", 160))
+                lsym = self._sym_by_qual.get(var_scope.qualname)
+                hint = _value_hint(right.child_by_field_name("body"), None)
+                if lsym is not None and hint:
+                    lsym.returns.append(hint)
                 self._func_scopes.add(var_scope.qualname)
                 self._locals[var_scope.qualname].update(p.lstrip("*") for p in params)
                 return var_scope
@@ -281,6 +295,10 @@ class _Walker:
                     if obj is not None and attr is not None and obj.type == "identifier" \
                             and text_of(obj) == scope.self_name:
                         self._add_var(node, attr, text_of(attr), scope.class_qualname, ATTRIBUTE)
+                        hint = _value_hint(node.child_by_field_name("right"), None)
+                        if hint and hint.startswith("call:"):  # self.carrello = Carrello()
+                            self.assigns.append(Assign(self.path, node.start_point[0] + 1, scope.class_qualname,
+                                                       text_of(attr), hint[5:], "attr"))
         return var_scope
 
     def _assign_hint(self, node, scope: _Scope) -> None:
@@ -294,13 +312,9 @@ class _Walker:
         if type_node is not None:
             self._hint(line, scope.qualname, name, text_of(type_node), "annotation")
             return
-        right = node.child_by_field_name("right")
-        if right is not None and right.type == "call":
-            fn = right.child_by_field_name("function")
-            if fn is not None and fn.type in ("identifier", "attribute"):
-                value = text_of(fn)
-                if _TYPE_NAME.fullmatch(value):
-                    self.assigns.append(Assign(self.path, line, scope.qualname, name, value, "call"))
+        hint = _value_hint(node.child_by_field_name("right"), None)
+        if hint and hint.startswith("call:"):  # c = Carrello() / c = crea() / c = Carrello().aggiungi(1)
+            self.assigns.append(Assign(self.path, line, scope.qualname, name, hint[5:], "call"))
 
     def _hint(self, line: int, scope: str, name: str, annotation: str, kind: str) -> None:
         value = _type_from_annotation(annotation)
@@ -435,6 +449,23 @@ class _Walker:
             head = _head_identifier(fn)
             if head is not None:  # x.metodo(): anche x è usato
                 self._ref(head, text_of(head), None, scope)
+
+
+def _value_hint(value, self_name) -> str | None:
+    """Che cosa produce un'espressione, per dedurre i tipi: chiamata, self o una variabile."""
+    if value is None:
+        return None
+    if value.type == "call":
+        fn = value.child_by_field_name("function")
+        if fn is not None and fn.type in ("identifier", "attribute"):
+            text = one_line(text_of(fn), 200)
+            if "\n" not in text and len(text) < 200:
+                return "call:" + text
+        return None
+    if value.type == "identifier":
+        name = text_of(value)
+        return "self" if self_name and name == self_name else "var:" + name
+    return None
 
 
 def _string_literal(node) -> str | None:
