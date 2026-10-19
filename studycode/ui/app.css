@@ -209,3 +209,26 @@ code{font-family:var(--f-mono);font-size:12.5px}
 .dlg-actions{display:flex;justify-content:flex-end;gap:8px}
 
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
+
+/* --- annotazioni --- */
+.conf.dynamic{border-style:dashed;border-color:var(--warn);color:var(--warn)}
+.conf.annotated{border-color:var(--accent);color:var(--accent);background:var(--accent-soft)}
+.act{border:1px solid var(--line);background:var(--paper);border-radius:3px;padding:0 5px;font-size:11px;line-height:16px;cursor:pointer;color:var(--accent)}
+.act:hover{background:var(--accent-soft)}
+.act.remove{color:var(--danger)}
+.focus .act{font-size:12px;padding:1px 8px}
+.dialog.picker{width:min(560px,94vw);display:flex;flex-direction:column;gap:10px}
+.dialog.picker h2{margin:0}
+.dialog.picker p{margin:0}
+.picker-call code{word-break:break-all}
+.dialog.picker input{width:100%;padding:6px 9px;border:1px solid var(--line);border-radius:4px;background:var(--paper);color:var(--ink);font:inherit}
+.picker-list{max-height:min(320px,45vh);overflow:auto;border:1px solid var(--line);border-radius:4px}
+.picker-list:empty{display:none}
+.pick{display:grid;grid-template-columns:70px minmax(0,1fr) auto;gap:8px;align-items:baseline;width:100%;padding:5px 10px;border:0;border-top:1px solid var(--line);background:none;text-align:left;cursor:pointer}
+.pick:first-child{border-top:0}
+.pick:hover,.pick:focus-visible{background:var(--hover)}
+.pick.on{background:var(--accent-soft)}
+.pick .kind{font-family:var(--f-mono);font-size:10px;text-transform:uppercase;color:var(--muted)}
+.pick .nm{font-family:var(--f-mono);font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pick .where{font-family:var(--f-mono);font-size:11px;color:var(--muted);white-space:nowrap}
+.picker-where{font-size:12px}

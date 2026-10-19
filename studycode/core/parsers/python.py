@@ -147,7 +147,35 @@ class _Walker:
             self._bind(node.child_by_field_name("parameters"), scope)
         elif t in ("global_statement", "nonlocal_statement"):
             return []
+        elif t == "dictionary" and scope.kind == "variable" and node.parent is not None \
+                and node.parent.type == "assignment":
+            return self._dict_members(node, scope)  # AZIONI = {"cve": formatta, ...}
         return [(c, scope) for c in node.named_children]
+
+    def _dict_members(self, node, scope: _Scope) -> list:
+        """I valori di un dizionario di modulo diventano membri del nodo: AZIONI["cve"]() -> formatta."""
+        kids = []
+        for pair in node.named_children:
+            key = pair.child_by_field_name("key") if pair.type == "pair" else None
+            value = pair.child_by_field_name("value") if pair.type == "pair" else None
+            kname = _string_literal(key)
+            if kname is None or value is None:
+                kids.append((pair, scope))
+                continue
+            if value.type == "lambda" and kname.isidentifier():
+                params = _param_names(value.child_by_field_name("parameters"))
+                sym = self._add(pair, key, kname, f"{scope.qualname}.{kname}", FUNCTION, _Scope(scope.qualname),
+                                params=params, signature=one_line(f"{kname}: lambda {', '.join(params)}", 160))
+                inner = _Scope(sym.qualname, "variable")
+                self._func_scopes.add(sym.qualname)
+                self._locals[sym.qualname].update(p.lstrip("*") for p in params)
+                kids.append((value, inner))
+                continue
+            if value.type in ("identifier", "attribute") and _DOTTED.fullmatch(text_of(value)):
+                self.assigns.append(Assign(self.path, pair.start_point[0] + 1, scope.qualname, kname,
+                                           text_of(value), "member"))
+            kids.append((pair, scope))  # il valore resta anche un uso ("usa formatta")
+        return kids
 
     # -- definizioni ---------------------------------------------------------
     def _definition(self, node, scope: _Scope, decorators: list[str]) -> list:
@@ -322,6 +350,8 @@ class _Walker:
             return  # fa parte di una catena più lunga: la registra il nodo esterno
         if parent is not None and parent.type == "call" and parent.child_by_field_name("function") == node:
             return  # è una chiamata: la registra _call
+        if parent is not None and parent.type == "decorator":
+            return  # @modulo.decoratore: è l'arco "decorata da", calcolato a parte
         text = text_of(node)
         if not _DOTTED.fullmatch(text):
             return
@@ -393,6 +423,10 @@ class _Walker:
             obj = fn.child_by_field_name("object")
             name = text_of(attr) if attr is not None else None
             receiver = one_line(text_of(obj), 200) if obj is not None else None
+        elif fn.type == "subscript":  # AZIONI["cve"](...) come AZIONI.cve(...); AZIONI[k](...) -> "[]"
+            value = fn.child_by_field_name("value")
+            receiver = one_line(text_of(value), 200) if value is not None else None
+            name = _string_literal(fn.child_by_field_name("subscript")) or "[]"
         line, col = self.lines.start(fn)
         _, end_col = self.lines.end(fn)
         self.calls.append(Call(self.path, line, col, end_col, one_line(text_of(fn), 200),
@@ -401,6 +435,15 @@ class _Walker:
             head = _head_identifier(fn)
             if head is not None:  # x.metodo(): anche x è usato
                 self._ref(head, text_of(head), None, scope)
+
+
+def _string_literal(node) -> str | None:
+    """Il contenuto di una stringa semplice ("cve"); None se non è una stringa costante."""
+    if node is None or node.type != "string":
+        return None
+    if any(c.type == "interpolation" for c in node.named_children):
+        return None
+    return "".join(text_of(c) for c in node.named_children if c.type == "string_content")
 
 
 def _head_identifier(node):
@@ -417,7 +460,7 @@ def _is_binding(node) -> bool:
         return True
     t = p.type
     if t in ("attribute", "global_statement", "nonlocal_statement", "dotted_name", "aliased_import",
-             "as_pattern_target", "keyword_separator") or t in _PARAM_PARENTS:
+             "as_pattern_target", "keyword_separator", "decorator") or t in _PARAM_PARENTS:
         return True
     if t == "call" and p.child_by_field_name("function") == node:
         return True

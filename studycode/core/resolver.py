@@ -26,9 +26,11 @@ from .model import ATTRIBUTE, CLASS, FUNCTION, METHOD, VARIABLE, Call, FileIndex
 from .parsers.javascript import JS_GLOBALS
 
 CERTAIN, PROBABLE, EXTERNAL, UNKNOWN = "certain", "probable", "external", "unknown"
-_REL_RANK = {"creata_da": 0, "estende": 1, "chiama": 2, "usa": 3,
-             "crea": 0, "estesa_da": 1, "chiamata_da": 2, "usata_da": 3, "importa": 4}
-_RANK = {CERTAIN: 0, PROBABLE: 1, EXTERNAL: 2, UNKNOWN: 3}
+DYNAMIC = "dynamic"      # il destinatario si conosce solo quando il programma gira: getattr(o, n)()
+ANNOTATED = "annotated"  # indicato dall'utente con un'annotazione (.studycode/annotazioni.json)
+_REL_RANK = {"creata_da": 0, "decorata_da": 1, "estende": 2, "chiama": 3, "usa": 4,
+             "crea": 0, "decora": 1, "estesa_da": 2, "chiamata_da": 3, "usata_da": 4, "importa": 5}
+_RANK = {CERTAIN: 0, ANNOTATED: 1, PROBABLE: 2, DYNAMIC: 3, EXTERNAL: 4, UNKNOWN: 5}
 BUILTINS = frozenset(dir(builtins))
 _STDLIB = frozenset(getattr(sys, "stdlib_module_names", ())) | {"os", "sys", "typing"}
 CALLABLE = (CLASS, FUNCTION, METHOD)
@@ -46,6 +48,7 @@ class Resolution:
     targets: list[Symbol] = field(default_factory=list)
     confidence: str = UNKNOWN
     label: str | None = None   # per le chiamate esterne o sconosciute: "print", "os.path.join"
+    annotation: str | None = None  # id dell'annotazione che ha deciso il collegamento
 
 
 def _visible(import_scope: str, scope: str) -> bool:
@@ -61,6 +64,8 @@ class Resolver:
 
     def _reset(self) -> None:
         self._cache: dict[tuple, Resolution] = {}
+        self._decorated: dict[str, list] | None = None   # nome del decoratore -> simboli decorati
+        self._annotations: dict[tuple, list] | None = None
         self._qual: dict[str, dict[str, Symbol]] = {}
         self._modules: dict[str, list[FileIndex]] | None = None
         self._module_cache: dict[str, FileIndex | None] = {}
@@ -252,6 +257,8 @@ class Resolver:
         for owner in self._resolve_dotted(fi, head, scope, depth + 1):
             if owner.kind == CLASS:
                 out += self._find_member(owner, last)
+            elif owner.kind == VARIABLE:
+                out += self._member_of(owner, last)
         return out
 
     def _enclosing_class(self, fi: FileIndex, scope: str) -> Symbol | None:
@@ -274,6 +281,64 @@ class Resolver:
             hint = max(hints, key=lambda a: a.line)  # l'ultima assegnazione prima della chiamata
             return [s for s in self._resolve_dotted(fi, hint.value, sc) if s.kind == CLASS]
         return []
+
+    # -- oggetti e dizionari --------------------------------------------------------
+    def _member_of(self, owner: Symbol, name: str) -> list[Symbol]:
+        """api.formatta / AZIONI["cve"]: il membro di un oggetto o dizionario di modulo."""
+        fi = self.ix.file(owner.path)
+        if fi is None:
+            return []
+        s = self._by_qual(fi).get(f"{owner.qualname}.{name}")
+        if s is not None:
+            return [s]
+        for a in fi.assigns:
+            if a.kind == "member" and a.scope == owner.qualname and a.name == name:
+                return [t for t in self._resolve_dotted(fi, a.value, "") if t.id != owner.id]
+        return []
+
+    def _all_members(self, owner: Symbol) -> list[Symbol]:
+        fi = self.ix.file(owner.path)
+        if fi is None:
+            return []
+        out = [s for s in fi.symbols if s.parent == owner.qualname and s.kind in CALLABLE]
+        for a in fi.assigns:
+            if a.kind == "member" and a.scope == owner.qualname:
+                out += [t for t in self._resolve_dotted(fi, a.value, "") if t.id != owner.id]
+        seen, uniq = set(), []
+        for s in out:
+            if s.id not in seen:
+                seen.add(s.id)
+                uniq.append(s)
+        return uniq
+
+    # -- decoratori -------------------------------------------------------------------
+    def _decorator_targets(self, sym: Symbol, deco: str) -> list[Symbol]:
+        base = deco.split("(", 1)[0].strip()
+        fi = self.ix.file(sym.path)
+        if fi is None or not _DOTTED.match(base):
+            return []
+        return [t for t in self._resolve_dotted(fi, base, sym.parent) if t.kind in CALLABLE and t.id != sym.id]
+
+    def _decorated_by_name(self) -> dict[str, list]:
+        if self._decorated is None:
+            self._decorated = {}
+            for fi in self.ix.all_files():
+                for s in fi.symbols:
+                    for deco in s.decorators:
+                        last = deco.split("(", 1)[0].strip().rsplit(".", 1)[-1]
+                        self._decorated.setdefault(last, []).append((s, deco))
+        return self._decorated
+
+    # -- annotazioni dell'utente ---------------------------------------------------------
+    def _annotation_for(self, call: Call) -> dict | None:
+        if self._annotations is None:
+            self._annotations = {}
+            for a in getattr(self.ix, "annotations", []):
+                self._annotations.setdefault((a["path"], a.get("caller", ""), a["text"]), []).append(a)
+        cands = self._annotations.get((call.path, call.caller, call.text))
+        if not cands:
+            return None
+        return min(cands, key=lambda a: abs(a["line"] - call.line))  # il codice può essersi spostato
 
     # -- classi -----------------------------------------------------------------
     def bases(self, cls: Symbol) -> list[Symbol]:
@@ -324,6 +389,11 @@ class Resolver:
             if res is None:
                 fi = self.ix.file(call.path)
                 res = self._resolve(fi, call) if fi is not None else Resolution(label=call.text)
+                ann = self._annotation_for(call) if call.kind == "call" else None
+                if ann is not None:
+                    target = self.ix.symbol(ann["target"])
+                    if target is not None:
+                        res = Resolution([target], ANNOTATED, None, annotation=ann["id"])
                 self._cache[key] = res
             return res
 
@@ -336,8 +406,8 @@ class Resolver:
 
     def _resolve(self, fi: FileIndex, call: Call) -> Resolution:
         name, recv, scope = call.name, call.receiver, call.caller
-        if not name:
-            return Resolution([], UNKNOWN, call.text)
+        if not name:  # getattr(obj, nome)(), f()(): si sa solo quando il programma gira
+            return Resolution([], DYNAMIC, call.text)
 
         if recv is None:  # nome semplice: saluta(...)
             got = self._resolve_name(fi, name, scope)
@@ -393,6 +463,12 @@ class Resolver:
                         return Resolution(got, CERTAIN)
             return Resolution([], EXTERNAL, call.text)
 
+        if name == "[]":  # AZIONI[k](...): uno qualsiasi dei membri del dizionario/oggetto
+            owners = self._resolve_dotted(fi, recv, scope) if _DOTTED.match(recv) else []
+            members = [m for o in owners if o.kind == VARIABLE for m in self._all_members(o)]
+            if members:
+                return Resolution(members[:MAX_CANDIDATES], PROBABLE, None)
+            return Resolution([], DYNAMIC, call.text)
         if recv[:1] in "\"'`[{(0123456789" or recv[:2] in ('f"', "f'", 'b"', "b'", 'r"', "r'"):
             return Resolution([], EXTERNAL, call.text)  # metodo di un letterale: "\n".join(...)
         if _DOTTED.match(recv):
@@ -404,9 +480,14 @@ class Resolver:
                 if got:
                     return Resolution(got, CERTAIN)
                 return Resolution([], UNKNOWN, call.text)
-            owners = [o for o in self._resolve_dotted(fi, recv, scope) if o.kind == CLASS]
-            for owner in owners:  # Classe.metodo()
-                got = self._find_member(owner, name)
+            resolved_owners = self._resolve_dotted(fi, recv, scope)
+            for owner in resolved_owners:
+                if owner.kind == CLASS:  # Classe.metodo()
+                    got = self._find_member(owner, name)
+                elif owner.kind == VARIABLE:  # api.formatta() / AZIONI["cve"]()
+                    got = self._member_of(owner, name)
+                else:
+                    got = []
                 if got:
                     return Resolution(got, CERTAIN)
             head = recv.split(".")[0]
@@ -448,6 +529,14 @@ class Resolver:
         owned = sorted(self._owned(fi, focus), key=lambda c: (c.line, c.col))
         first_call = next((c for c in owned if c.kind == "call"), None)
         groups: dict[str, dict] = {}
+        for deco in (focus.decorators if focus is not None else []):  # @registra / @app.route("/")
+            targets = self._decorator_targets(focus, deco)
+            label = deco.split("(", 1)[0].strip()
+            key = "|".join(t.id for t in targets) if targets else "deco:" + label
+            groups[key] = {"nodes": [_brief(t) for t in targets], "label": None if targets else "@" + label,
+                           "rel": "decorata_da", "confidence": CERTAIN if targets else EXTERNAL,
+                           "sites": [{"path": focus.path, "line": focus.line, "col": focus.col,
+                                      "end_col": focus.col, "text": "@" + deco, "caller": focus.parent}]}
         for c in owned:
             res = self.resolve(c)
             if c.kind == "ref" and res.confidence != CERTAIN:
@@ -466,7 +555,8 @@ class Resolver:
             if g is None:
                 g = groups[key] = {"nodes": [_brief(t) for t in targets],
                                    "label": None if targets else (res.label or c.text),
-                                   "rel": rel, "confidence": res.confidence, "sites": []}
+                                   "rel": rel, "confidence": res.confidence, "sites": [],
+                                   "annotation": res.annotation}
             else:
                 g["rel"] = min(g["rel"], rel, key=_REL_RANK.get)
                 if _RANK[res.confidence] < _RANK[g["confidence"]]:
@@ -489,7 +579,22 @@ class Resolver:
             for imp in fi.imports:
                 if imp.name in names and imp.bound != imp.name:
                     names.add(imp.bound)
+        member_of_object = bool(focus.parent and (o := self.ix.symbol(f"{focus.path}::{focus.parent}"))
+                                and o.kind == VARIABLE)
+        for fi in self.ix.all_files():  # { cve: formatta }: si chiama con AZIONI.cve() o AZIONI[k]()
+            for a in fi.assigns:
+                if a.kind == "member" and a.value.rsplit(".", 1)[-1] in names:
+                    names.add(a.name)
+                    member_of_object = True
+        if member_of_object:
+            names.add("[]")
         groups: dict[str, dict] = {}
+        for sym, deco in self._decorated_by_name().get(focus.name, []):  # @focus su altre funzioni
+            if any(t.id in accept for t in self._decorator_targets(sym, deco)):
+                site = {"path": sym.path, "line": sym.line, "col": sym.col, "end_col": sym.col,
+                        "text": "@" + deco, "caller": sym.parent}
+                groups.setdefault(sym.id, {"node": _brief(sym), "rel": "decora", "confidence": CERTAIN,
+                                           "sites": []})["sites"].append(site)
         for name in names:
             for c in [*self.ix.calls_named(name), *self.ix.refs_named(name)]:
                 res = self.resolve(c)
@@ -508,6 +613,16 @@ class Resolver:
                 else:
                     rel = "usata_da"
                 self._add_after(groups, who, c, rel, res.confidence)
+        for ann in getattr(self.ix, "annotations", []):  # chiamate collegate a mano dall'utente
+            if ann["target"] not in accept:
+                continue
+            fi = self.ix.file(ann["path"])
+            cands = [c for c in (fi.calls if fi else []) if c.caller == ann["caller"] and c.text == ann["text"]]
+            if cands:
+                c = min(cands, key=lambda c: abs(c.line - ann["line"]))
+                res = self.resolve(c)
+                if any(t.id in accept for t in res.targets):
+                    self._add_after(groups, self.caller_of(c), c, "chiamata_da", res.confidence)
         # file che la importano senza usarla direttamente (es. un __init__.py che la ripassa)
         if not focus.parent:
             for fi in self.ix.all_files():
@@ -535,7 +650,9 @@ class Resolver:
             g["rel"] = min(g["rel"], rel, key=_REL_RANK.get)
             if _RANK[confidence] < _RANK[g["confidence"]]:
                 g["confidence"] = confidence
-        g["sites"].append(_site(c))
+        site = _site(c)
+        if not any(x["line"] == site["line"] and x["col"] == site["col"] for x in g["sites"]):
+            g["sites"].append(site)
 
     def _imported_files(self, fi: FileIndex, imp) -> list[FileIndex]:
         if fi.language == "javascript":
@@ -617,7 +734,8 @@ class Resolver:
             return dict(self.relations(None, path), indexed=True, reason="module")
 
 def _site(call: Call) -> dict:
-    return {"path": call.path, "line": call.line, "col": call.col, "end_col": call.end_col, "text": call.text}
+    return {"path": call.path, "line": call.line, "col": call.col, "end_col": call.end_col,
+            "text": call.text, "caller": call.caller}
 
 
 def _import_text(imp) -> str:

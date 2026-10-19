@@ -16,7 +16,12 @@ IGNORED_DIRS = frozenset({
     "node_modules", "__pycache__", ".venv", "venv", "env",
     ".mypy_cache", ".pytest_cache", ".ruff_cache", ".tox",
     ".idea", ".gradle", "target",
+    ".studycode",   # dati di StudyCode (annotazioni): non è codice del progetto
 })
+
+META_DIR = ".studycode"
+META_FILES = frozenset({"annotazioni.json"})   # gli unici file che StudyCode può creare
+MAX_META_BYTES = 1024 * 1024
 
 # Estensione -> identificativo del linguaggio in Monaco.
 LANGUAGES = {
@@ -224,6 +229,47 @@ class Workspace:
             "mtime_ns": str(stat.st_mtime_ns),  # stringa: in JS un intero così grande perde precisione
             "lines": text.count("\n") + (0 if text.endswith("\n") or not text else 1),
         }
+
+    # -- dati di StudyCode (.studycode/) --------------------------------------
+    def _meta_path(self, name: str) -> Path:
+        if name not in META_FILES:
+            raise WorkspaceError("bad_request", name)
+        folder = self.root / META_DIR
+        if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
+            raise WorkspaceError("outside_root", META_DIR)
+        path = (folder / name)
+        if path.is_symlink():
+            raise WorkspaceError("outside_root", name)
+        return path
+
+    def read_meta(self, name: str) -> bytes | None:
+        path = self._meta_path(name)
+        try:
+            if path.stat().st_size > MAX_META_BYTES:
+                raise WorkspaceError("too_large", name)
+            return path.read_bytes()
+        except FileNotFoundError:
+            return None
+
+    def write_meta(self, name: str, data: bytes) -> None:
+        """Scrive un file di StudyCode in .studycode/ (crea la cartella se serve), in modo atomico."""
+        if len(data) > MAX_META_BYTES:
+            raise WorkspaceError("too_large", name)
+        path = self._meta_path(name)
+        path.parent.mkdir(exist_ok=True)
+        if not self._inside(path.parent.resolve()):
+            raise WorkspaceError("outside_root", META_DIR)
+        fd, tmp = tempfile.mkstemp(prefix=".studycode-", dir=path.parent)
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
 
     # -- scrittura (solo in modalità modifica) ----------------------------
     def write_file(self, rel: str, content: str, expected_mtime_ns: int | None,

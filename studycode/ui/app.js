@@ -47,6 +47,7 @@ function t(key, vars) {
 function applyTexts() {
   document.documentElement.lang = state.settings.lang;
   document.querySelectorAll("[data-i18n]").forEach((el) => { el.textContent = t(el.dataset.i18n); });
+  document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => { el.placeholder = t(el.dataset.i18nPlaceholder); });
   $("mode").setAttribute("aria-label", t("mode_label"));
   if (!state.file) $("filebar-path").textContent = t("no_file");
   renderSymbol();
@@ -337,6 +338,7 @@ async function setEdit(on, silent) {
   $("mode-edit").setAttribute("aria-pressed", String(on));
   $("btn-save").hidden = !on;
   updateStatus();
+  renderRelations();  // mostra o nasconde i pulsanti delle annotazioni
   if (!silent) toast(on ? t("edit_on") : t("edit_off"));
 }
 
@@ -540,7 +542,17 @@ function renderRelations() {
   }
   if (R.reason === "external") {
     focusBox.append(el("span", "sig", R.label), confChip(R.confidence));
-    $("links-note").textContent = t(R.confidence === "external" ? "external_call" : "unknown_call", { label: R.label });
+    const msg = R.confidence === "external" ? "external_call" : R.confidence === "dynamic" ? "dynamic_call" : "unknown_call";
+    let note = t(msg, { label: R.label });
+    if (R.confidence !== "external" && R.site) {
+      if (state.edit) {
+        const b = el("button", "act", "✎ " + t("annotate"));
+        b.type = "button";
+        b.addEventListener("click", () => openPicker(R.site));
+        focusBox.append(b);
+      } else note += " " + t("annotate_edit_hint");
+    }
+    $("links-note").textContent = note;
     paintRelations();
     return;
   }
@@ -616,6 +628,21 @@ function flowRow(g, side, depth, ancestors) {
   if (g.sites.length > 1) meta.append(el("span", null, t("times", { n: g.sites.length })));
   if (loops) meta.append(el("span", "loop", t("loop")));
   meta.append(confChip(g.confidence));
+  if (side === "before" && state.edit && site.caller !== undefined && !String(site.text).startsWith("@")) {
+    if (g.confidence === "annotated" && g.annotation) {
+      const x = el("button", "act remove", "✕");
+      x.type = "button";
+      x.title = t("remove_annotation");
+      x.addEventListener("click", (e) => { e.stopPropagation(); removeAnnotation(g.annotation); });
+      meta.append(x);
+    } else if (["dynamic", "probable", "unknown"].includes(g.confidence)) {
+      const b = el("button", "act", t("annotate_short"));
+      b.type = "button";
+      b.title = t("annotate");
+      b.addEventListener("click", (e) => { e.stopPropagation(); openPicker(site); });
+      meta.append(b);
+    }
+  }
   const main = el("span", "main");
   main.append(nm, modName);
   row.append(tw, rel, main, meta);
@@ -660,6 +687,63 @@ function flowRow(g, side, depth, ancestors) {
     });
   }
   return [holder];
+}
+
+// ---------- annotazioni: "questa chiamata porta lì" (solo in modalità Modifica) ----------
+const picker = { site: null, chosen: null, seq: 0, timer: null };
+function openPicker(site) {
+  picker.site = site;
+  picker.chosen = null;
+  $("picker-call").textContent = `${site.text}  —  ${site.path}:${site.line}`;
+  $("picker-q").value = "";
+  $("picker-note").value = "";
+  $("picker-save").disabled = true;
+  $("picker").hidden = false;
+  searchPicker("");
+  $("picker-q").focus();
+}
+function closePicker() {
+  $("picker").hidden = true;
+  picker.site = null;
+}
+async function searchPicker(q) {
+  const seq = ++picker.seq;
+  let items = [];
+  try { items = await call("search_symbols", q, 40); } catch (e) { return; }
+  if (seq !== picker.seq) return;
+  const list = $("picker-list");
+  list.replaceChildren();
+  for (const s of items) {
+    const b = el("button", "pick" + (picker.chosen?.id === s.id ? " on" : ""));
+    b.type = "button";
+    b.setAttribute("role", "option");
+    b.append(el("span", "kind", t("kind_" + s.kind)), el("span", "nm", s.qualname), el("span", "where", where(s.path, s.name_line)));
+    b.title = s.signature || s.qualname;
+    b.addEventListener("click", () => {
+      picker.chosen = s;
+      list.querySelectorAll(".pick").forEach((n) => n.classList.remove("on"));
+      b.classList.add("on");
+      b.setAttribute("aria-selected", "true");
+      $("picker-save").disabled = false;
+    });
+    b.addEventListener("dblclick", () => savePicker());
+    list.append(b);
+  }
+}
+async function savePicker() {
+  if (!picker.site || !picker.chosen) return;
+  const s = picker.site;
+  try {
+    await call("annotate", s.path, s.line, s.col, s.caller || "", s.text, picker.chosen.id, $("picker-note").value);
+  } catch (e) { showError(e); return; }
+  closePicker();
+  toast(t("annotate_saved"));
+  runRelations(true);
+}
+async function removeAnnotation(id) {
+  try { await call("remove_annotation", id); } catch (e) { showError(e); return; }
+  toast(t("annotate_removed"));
+  runRelations(true);
 }
 
 async function showRelationsOf(symbolId, extra) {
@@ -829,6 +913,21 @@ async function init() {
   $("tab-links").addEventListener("click", () => setRelTab("links"));
   $("tab-defs").addEventListener("click", () => setRelTab("defs"));
   $("rel-pin").addEventListener("click", () => setPinned(!state.pinned));
+  $("picker-cancel").addEventListener("click", closePicker);
+  $("picker-save").addEventListener("click", savePicker);
+  $("picker").addEventListener("click", (e) => { if (e.target === $("picker")) closePicker(); });
+  $("picker").addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { e.preventDefault(); closePicker(); }
+    if (e.key === "Enter" && e.target === $("picker-q")) {
+      e.preventDefault();
+      const first = $("picker-list").querySelector(".pick");
+      if (first) { first.click(); first.focus(); }
+    }
+  });
+  $("picker-q").addEventListener("input", (e) => {
+    clearTimeout(picker.timer);
+    picker.timer = setTimeout(() => searchPicker(e.target.value), 120);
+  });
   document.addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); saveFile(); }
     if (e.altKey && e.key === "ArrowLeft" && !e.target.closest?.(".monaco-editor")) { e.preventDefault(); goBack(); }

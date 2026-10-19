@@ -5,7 +5,7 @@ la struttura del progetto di lato e, sotto, le relazioni tra le funzioni anche
 tra moduli diversi. Funziona offline, non usa la rete e non richiede privilegi
 di amministratore.
 
-Stato: **M3.1**. Grafo delle dipendenze per Python e JavaScript, con
+Stato: **M3.2**. Grafo delle dipendenze per Python e JavaScript, con
 **Prima → nodo → Dopo**: per ogni funzione, classe o costante si vede da cosa
 dipende (chi la crea, cosa chiama, cosa usa) e chi la usa, in qualsiasi modulo.
 Base: M1 (cartella, albero, codice, lettura/modifica) e M2 (indice dei simboli,
@@ -133,6 +133,32 @@ Con il cursore su `formattaCVE` il pannello mostra:
   *probabile* (solo il nome coincide, con l'elenco dei candidati), *esterna*
   (Python, Node o librerie), *sconosciuta*.
 
+### Funzioni dentro oggetti, chiamate dinamiche, decoratori
+
+- **Oggetti e dizionari di modulo**: `const api = { formatta, log() {…} }` e
+  `AZIONI = {"cve": formatta}`. `api.formatta()`, `api['log']()` e
+  `AZIONI["cve"]()` sono collegati con certezza; `api[k]()` e `AZIONI[tipo]()`
+  sono *probabili* con tutti i membri come candidati.
+- **Chiamate dinamiche**: `getattr(obj, nome)()`, `obj[nome]()` su oggetti
+  sconosciuti, `f()()` sono segnate *dinamica*: il destinatario si conosce solo
+  quando il programma gira.
+- **Decoratori** (Python): `@registra def speciale()` dà l'arco *decorata da*
+  (Prima) e, dal lato del decoratore, *decora* (Dopo).
+
+### Annotazioni (modalità Modifica)
+
+Quando l'analisi non può sapere dove porta una chiamata (*dinamica*,
+*probabile*, *sconosciuta*), puoi indicarlo tu: in modalità **Modifica** clic su
+✎ accanto alla chiamata (o su *Indica la destinazione* se il cursore è sulla
+chiamata), cerca la funzione e salva. Il collegamento compare con l'etichetta
+*indicato da te* in entrambe le colonne; ✕ lo rimuove.
+
+Le annotazioni **non toccano il codice**: stanno in
+`.studycode/annotazioni.json` nella cartella del progetto (si possono mettere in
+git con il resto). Ogni annotazione ricorda file, funzione che contiene la
+chiamata, testo e riga: se il codice si sposta vale la riga più vicina. Un file
+di annotazioni rovinato viene ignorato, mai eseguito.
+
 ### Linguaggi
 
 - **Python**: import assoluti, relativi, con alias, `import *`, re-export dai
@@ -155,7 +181,9 @@ millisecondi.
 - La sola lettura è applicata anche nel backend Python, non solo
   nell'interfaccia.
 - Le scritture sono atomiche (file temporaneo e poi sostituzione) e non
-  possono creare file nuovi.
+  possono creare file nuovi. L'unica eccezione è `.studycode/annotazioni.json`,
+  che StudyCode crea solo in modalità Modifica quando salvi un'annotazione: nome
+  fisso, dentro la cartella del progetto, niente collegamenti simbolici.
 - File binari e file oltre i 2 MB non vengono aperti.
 - Nessuna risorsa esterna: Monaco e i font sono inclusi in `studycode/ui/vendor`,
   e la pagina ha una Content-Security-Policy che blocca la rete.
@@ -202,8 +230,11 @@ tests/               pytest + controllo interfaccia + fixtures/ (py_*, js_*, mio
 | M2 ✓ | parser e indice dei simboli per Python (tree-sitter), salto alla definizione |
 | M3 ✓ | grafo Prima → nodo → Dopo per Python e JavaScript, nodi ponte, catene |
 | V1.1 | funzioni e classi dentro l'albero |
-| M4 | relazioni per Bash, Rust, Java (JavaScript anticipato in M3) |
+| M3.2 ✓ | funzioni dentro oggetti, chiamate dinamiche, decoratori, annotazioni |
+| M3.3 | tipo dedotto dai `return` (`-> Carrello`, `return new Carrello()`) |
+| M4 | relazioni per Bash, Rust, Java, TypeScript (JavaScript anticipato in M3) |
 | M5 | stampa ed export PDF, `.exe` e installer |
+| V2 | analisi a runtime: chiamate reali registrate eseguendo programma o test (archi *osservati*) |
 | V3 | integrazioni esterne; terminale integrato (xterm.js + pywinpty), pannello facoltativo spento di default |
 
 ## Licenze

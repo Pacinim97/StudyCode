@@ -213,3 +213,94 @@ def test_local_names_do_not_create_links():
            "    with open(a) as fh:\n        fh.read()\n    return lambda q: q\n")
     fi = get_parser("python").parse(src, "t.py")
     assert sorted((r.caller, r.text) for r in fi.refs) == [("f", "GLOB"), ("f", "cb")]
+
+
+# --- funzioni dentro oggetti, chiamate dinamiche, decoratori, annotazioni -----------
+
+def _built(folder):
+    indexer = Indexer()
+    indexer.start(Workspace(Path(__file__).parent / "fixtures" / folder))
+    indexer.wait(10)
+    return indexer.index, Resolver(indexer.index)
+
+
+@pytest.mark.parametrize("folder,path,text,expected", [
+    ("py_oggetti", "azioni.py", 'AZIONI["cve"]', (CERTAIN, ["formatta"])),
+    ("py_oggetti", "azioni.py", "AZIONI[tipo]", (PROBABLE, ["AZIONI.vuoto", "formatta", "maiuscolo"])),
+    ("py_oggetti", "azioni.py", "getattr(obj, nome)", ("dynamic", [])),
+    ("js_oggetti", "main.js", "api.formatta", (CERTAIN, ["formatta"])),
+    ("js_oggetti", "main.js", "api.maiuscolo", (CERTAIN, ["api.maiuscolo"])),
+    ("js_oggetti", "main.js", "api['log']", (CERTAIN, ["api.log"])),
+    ("js_oggetti", "main.js", "api[k]", (PROBABLE, ["api.maiuscolo", "api.log", "formatta"])),
+])
+def test_functions_inside_objects(folder, path, text, expected):
+    ix, r = _built(folder)
+    call = next(c for c in ix.file(path).calls if c.text == text)
+    res = r.resolve(call)
+    assert (res.confidence, [t.qualname for t in res.targets]) == expected
+
+
+def test_member_function_users():
+    ix, r = _built("py_oggetti")
+    users = {(g["rel"], g["node"]["qualname"], g["confidence"]) for g in r.after(ix.symbol("formati.py::formatta"))}
+    assert ("chiamata_da", "esegui_cve", CERTAIN) in users        # AZIONI["cve"](...)
+    assert ("chiamata_da", "esegui", PROBABLE) in users           # AZIONI[tipo](...)
+    assert ("usata_da", "AZIONI", CERTAIN) in users               # sta nel dizionario
+
+
+def test_decorators():
+    ix, r = _built("py_oggetti")
+    spec = r.relations(ix.symbol("formati.py::speciale"), "formati.py")
+    assert ("decorata_da", "registra") in {(g["rel"], g["nodes"][0]["qualname"]) for g in spec["before"] if g["nodes"]}
+    reg = r.relations(ix.symbol("formati.py::registra"), "formati.py")
+    assert [(g["rel"], g["node"]["qualname"]) for g in reg["after"]] == [("decora", "speciale")]
+
+
+def test_annotations_roundtrip(tmp_path):
+    import shutil
+    from studycode.api import Api
+    from studycode.settings import Settings
+    proj = tmp_path / "p"
+    shutil.copytree(Path(__file__).parent / "fixtures" / "py_oggetti", proj)
+    api = Api(Settings(tmp_path / "s.json"), dialog=lambda start: str(proj))
+    api.choose_folder()
+    api._indexer.wait(10)
+    at = api.relations_at("azioni.py", 15, 12)["data"]            # getattr(obj, nome)()
+    assert at["reason"] == "external" and at["confidence"] == "dynamic"
+    site = at["site"]
+    args = ("azioni.py", site["line"], site["col"], site["caller"], site["text"], "formati.py::maiuscolo")
+    assert api.annotate(*args)["error"] == "read_only"              # solo in modalità modifica
+    api.set_edit_mode(True)
+    item = api.annotate(*args, "scelta dal menu")["data"]
+    saved = (proj / ".studycode" / "annotazioni.json").read_text(encoding="utf-8")
+    assert "formati.py::maiuscolo" in saved and "def " not in saved
+    after = api.relations("formati.py::maiuscolo")["data"]["after"]
+    assert ("chiamata_da", "dinamico", "annotated") in {(g["rel"], g["node"]["qualname"], g["confidence"]) for g in after}
+    # riaprendo la cartella l'annotazione c'è ancora
+    api.choose_folder()
+    api._indexer.wait(10)
+    assert [a["id"] for a in api.annotations()["data"]] == [item["id"]]
+    api.set_edit_mode(True)
+    assert api.remove_annotation(item["id"])["ok"]
+    assert api.annotations()["data"] == []
+    assert api.annotate("azioni.py", 1, 1, "", "x", "formati.py::non_esiste")["error"] == "not_found"
+    assert ".studycode" not in [e["name"] for e in api.list_dir("")["data"]]   # nascosta nell'albero
+
+
+def test_search_symbols(tmp_path):
+    from studycode.api import Api
+    from studycode.settings import Settings
+    api = Api(Settings(tmp_path / "s.json"), dialog=lambda s: str(Path(__file__).parent / "fixtures" / "py_oggetti"))
+    api.choose_folder()
+    api._indexer.wait(10)
+    names = [s["qualname"] for s in api.search_symbols("form")["data"]]
+    assert names[0] == "formatta"
+
+
+def test_broken_annotation_file_is_ignored(tmp_path):
+    from studycode.core import annotations as ann_store
+    (tmp_path / ".studycode").mkdir()
+    (tmp_path / ".studycode" / "annotazioni.json").write_text('{"annotazioni": [{"id": 1}, "x"]}', encoding="utf-8")
+    assert ann_store.load(Workspace(tmp_path)) == []
+    (tmp_path / ".studycode" / "annotazioni.json").write_text("non è json", encoding="utf-8")
+    assert ann_store.load(Workspace(tmp_path)) == []

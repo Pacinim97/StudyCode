@@ -9,6 +9,7 @@ from __future__ import annotations
 import functools
 import logging
 
+from .core import annotations as ann_store
 from .core.index import Indexer
 from .core.resolver import Resolver
 from .core.workspace import Workspace, WorkspaceError
@@ -70,6 +71,7 @@ class Api:
         self._edit_mode = False  # ogni nuova cartella parte in sola lettura
         self._settings.update({"last_folder": str(self._workspace.root)})
         self._indexer.start(self._workspace)  # in background
+        self._indexer.index.set_annotations(ann_store.load(self._workspace))
         return {"root": str(self._workspace.root), "name": self._workspace.name}
 
     @_envelope
@@ -151,6 +153,66 @@ class Api:
         if sym is None:
             raise WorkspaceError("not_found", symbol_id)
         return self._res().relations(sym, path)
+
+    # -- annotazioni (solo in modalità modifica: scrivono .studycode/annotazioni.json) ---
+    @_envelope
+    def annotations(self) -> list:
+        self._ws()
+        return self._indexer.index.annotations
+
+    @_envelope
+    def annotate(self, rel: str, line: int, col: int, caller: str, text: str, target_id: str,
+                 note: str = "") -> dict:
+        if not self._edit_mode:
+            raise WorkspaceError("read_only")
+        ws = self._ws()
+        path = self._rel_path(rel)
+        index = self._indexer.index
+        if index.symbol(str(target_id)) is None:
+            raise WorkspaceError("not_found", str(target_id))
+        current = [a for a in index.annotations
+                   if not (a["path"] == path and a["caller"] == (caller or "") and a["text"] == text
+                           and a["line"] == int(line))]  # una sola annotazione per chiamata
+        if len(current) >= ann_store.MAX_ANNOTATIONS:
+            raise WorkspaceError("too_large")
+        item = ann_store.make(path, line, col, caller, str(text), str(target_id), note)
+        current.append(item)
+        ann_store.save(ws, current)
+        index.set_annotations(current)
+        return item
+
+    @_envelope
+    def remove_annotation(self, annotation_id: str) -> bool:
+        if not self._edit_mode:
+            raise WorkspaceError("read_only")
+        ws = self._ws()
+        index = self._indexer.index
+        current = [a for a in index.annotations if a["id"] != annotation_id]
+        if len(current) == len(index.annotations):
+            raise WorkspaceError("not_found", str(annotation_id))
+        ann_store.save(ws, current)
+        index.set_annotations(current)
+        return True
+
+    @_envelope
+    def search_symbols(self, query: str, limit: int = 40) -> list:
+        """Per scegliere la destinazione di un'annotazione: funzioni, metodi, classi, costanti."""
+        self._ws()
+        q = (query or "").strip().lower()
+        if len(q) > 200:
+            raise WorkspaceError("bad_request")
+        found = []
+        for fi in self._indexer.index.all_files():
+            for s in fi.symbols:
+                if s.kind not in ("function", "method", "class", "variable"):
+                    continue
+                name, qual = s.name.lower(), s.qualname.lower()
+                if not q or q in qual or q in s.path.lower():
+                    rank = 0 if name == q else 1 if name.startswith(q) else 2 if q in qual else 3
+                    found.append((rank, len(qual), s.path, s.line, s))
+        found.sort(key=lambda r: r[:4])
+        from .core.index import _brief
+        return [_brief(r[4]) for r in found[: max(1, min(int(limit), 100))]]
 
     @_envelope
     def outline(self, rel: str) -> list:

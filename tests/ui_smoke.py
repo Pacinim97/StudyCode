@@ -20,7 +20,8 @@ from studycode.settings import Settings  # noqa: E402
 
 METHODS = ["get_settings", "save_settings", "choose_folder", "open_last_folder",
            "list_dir", "read_file", "set_edit_mode", "write_file",
-           "index_status", "lookup", "outline", "relations_at", "relations"]
+           "index_status", "lookup", "outline", "relations_at", "relations",
+           "annotations", "annotate", "remove_annotation", "search_symbols"]
 FIXTURE = ROOT / "tests" / "fixtures" / "py_demo"
 
 
@@ -46,6 +47,7 @@ def main(shots: Path) -> None:
     proj = tmp / "py_demo"
     shutil.copytree(FIXTURE, proj)
     shutil.copytree(ROOT / "tests" / "fixtures" / "js_ponte", proj / "js")  # l'esempio A -> B -> C
+    shutil.copytree(ROOT / "tests" / "fixtures" / "py_oggetti", proj / "ogg")  # oggetti, dinamiche
     (proj / "run.sh").write_text("#!/bin/bash\npython3 -m app.main\n", encoding="utf-8")
     main_py = proj / "app" / "main.py"
     api = Api(Settings(tmp / "settings.json"), dialog=lambda start: str(proj))
@@ -80,7 +82,7 @@ def main(shots: Path) -> None:
         # --- M2: indice ----------------------------------------------------
         page.click("#btn-open-2")
         page.wait_for_function("document.getElementById('st-index').textContent.startsWith('Indice:')")
-        assert "9 file" in page.text_content("#st-index"), page.text_content("#st-index")
+        assert "11 file" in page.text_content("#st-index"), page.text_content("#st-index")
         page.click('.node.dir[data-path="app"]')
         page.click('.node.file[data-path="app/main.py"]')
         wait_path("app/main.py")
@@ -115,6 +117,32 @@ def main(shots: Path) -> None:
         page.click("#col-out .rrow")                                  # va dove C la usa
         wait_path("js/moduloC.js")
         page.wait_for_function("document.getElementById('focus').textContent.includes('formattaCVE')")
+
+        # --- chiamata dinamica e annotazione (solo in modalità Modifica) ---------------
+        page.click('.node.dir[data-path="ogg"]')
+        page.click('.node.file[data-path="ogg/azioni.py"]')
+        wait_path("ogg/azioni.py")
+        cursor(15, 12)                                                # getattr(obj, nome)()
+        page.wait_for_function("document.getElementById('links-note').textContent.includes('dinamica')")
+        assert page.locator("#focus .act").count() == 0               # in lettura: niente ✎
+        page.click("#mode-edit")
+        page.click("#focus .act")                                     # ✎ Indica la destinazione
+        page.wait_for_selector("#picker:not([hidden])")
+        page.fill("#picker-q", "maiusc")
+        page.wait_for_function("document.querySelector('#picker-list .pick .nm')?.textContent === 'maiuscolo'")
+        page.click("#picker-list .pick")
+        page.click("#picker-save")
+        page.wait_for_function("document.getElementById('focus').textContent.includes('maiuscolo')")
+        assert "indicato da te" in page.text_content("#focus")
+        assert (proj / ".studycode" / "annotazioni.json").exists()
+        page.screenshot(path=str(shots / "2c-annotazione.png"))
+        cursor(15, 5)                                                 # dentro dinamico: Prima mostra l'annotazione
+        page.wait_for_function("document.getElementById('focus').textContent.includes('dinamico')")
+        page.wait_for_selector("#col-in .act.remove")
+        page.screenshot(path=str(shots / "2d-annotazione-prima.png"))
+        page.click("#col-in .act.remove")                             # ✕ rimuove
+        page.wait_for_function("document.getElementById('col-in').textContent.includes('dinamica')")
+        page.click("#mode-read")
         page.click('.node.file[data-path="app/main.py"]')
         wait_path("app/main.py")
         cursor(line_of(main_py, "def main"), 6)                       # sulla definizione di main

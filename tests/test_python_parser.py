@@ -111,7 +111,7 @@ def test_calls_and_callers(parsed):
     assert ("C.m", "f") in calls                # dentro la lambda: conta la funzione che la contiene
     join = next(c for c in parsed.calls if c.text == "os.path.join")
     assert (join.name, join.receiver) == ("join", "os.path")
-    assert any(c.text == "handlers[x]" and c.name is None for c in parsed.calls)
+    assert any(c.text == "handlers[x]" and c.name == "[]" and c.receiver == "handlers" for c in parsed.calls)
 
 
 def test_syntax_errors_do_not_stop_parsing(parsed):

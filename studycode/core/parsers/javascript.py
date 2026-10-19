@@ -281,12 +281,41 @@ class _Walker:
                     self._add(span, name_node, name, VARIABLE if scope.kind == "module" else ATTRIBUTE, scope,
                               signature=one_line(text_of(span), 160), doc=_jsdoc(span))
                 var_scope = _Scope(f"{scope.qualname}.{name}" if scope.qualname else name, "variable")
-                if value is not None:
+                if value is not None and value.type == "object" and scope.kind == "module":
+                    kids += self._object_members(value, var_scope)  # const api = { f, g: () => ... }
+                elif value is not None:
                     kids.append((value, var_scope))  # ciò che sta a destra appartiene a x
             else:
                 self._locals[scope.qualname].add(name)
                 if value is not None:
                     kids.append((value, scope))
+        return kids
+
+    def _object_members(self, obj, scope: _Scope) -> list:
+        """Le proprietà di un oggetto di modulo diventano membri del nodo: api.formatta() -> formatta."""
+        kids = []
+        for m in obj.named_children:
+            if m.type == "shorthand_property_identifier":  # { formatta }
+                n = text_of(m)
+                self.assigns.append(Assign(self.path, m.start_point[0] + 1, scope.qualname, n, n, "member"))
+                kids.append((m, scope))
+            elif m.type == "pair":
+                key = m.child_by_field_name("key")
+                value = m.child_by_field_name("value")
+                kname = _ident_text(key) if key is not None and key.type in ("property_identifier", "string") else None
+                if kname is None or value is None:
+                    kids.append((m, scope))
+                elif value.type in _FUNC_VALUES:  # maiuscolo: (x) => ...
+                    kids += self._function(value, key, scope, name=kname, span=m, kind=FUNCTION)
+                else:
+                    if value.type in ("identifier", "member_expression") and _DOTTED.fullmatch(text_of(value)):
+                        self.assigns.append(Assign(self.path, m.start_point[0] + 1, scope.qualname, kname,
+                                                   text_of(value), "member"))
+                    kids.append((value, scope))
+            elif m.type == "method_definition":  # log(msg) { ... }
+                kids += self._function(m, m.child_by_field_name("name"), scope, kind=FUNCTION)
+            else:
+                kids.append((m, scope))
         return kids
 
     def _hint(self, decl, name: str, value, scope: _Scope) -> None:
@@ -446,6 +475,11 @@ class _Walker:
             obj = fn.child_by_field_name("object")
             name = text_of(prop) if prop is not None else None
             receiver = one_line(text_of(obj), 200) if obj is not None else None
+        elif fn.type == "subscript_expression":  # api['log'](...) come api.log(...); api[k](...) -> "[]"
+            obj = fn.child_by_field_name("object")
+            receiver = one_line(text_of(obj), 200) if obj is not None else None
+            index = fn.child_by_field_name("index")
+            name = (_string_value(index) if index is not None else None) or "[]"
         line, col = self.lines.start(fn)
         _, end_col = self.lines.end(fn)
         self.calls.append(Call(self.path, line, col, end_col, one_line(text_of(fn), 200),

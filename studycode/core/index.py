@@ -30,6 +30,7 @@ class ProjectIndex:
         self._refs_by_name: dict[str, list] = defaultdict(list)
         self.version = 0   # cresce a ogni modifica: chi tiene una cache la svuota
         self.root_name = ""  # nome della cartella aperta: spesso è anche il nome del pacchetto
+        self.annotations: list[dict] = []  # collegamenti indicati dall'utente (vedi annotations.py)
 
     # -- aggiornamento -----------------------------------------------------
     def set_file(self, fi: FileIndex) -> None:
@@ -43,6 +44,11 @@ class ProjectIndex:
                     self._calls_by_name[call.name].append(call)
             for ref in fi.refs:
                 self._refs_by_name[ref.name].append(ref)
+            self.version += 1
+
+    def set_annotations(self, annotations: list[dict]) -> None:
+        with self._lock:
+            self.annotations = list(annotations)
             self.version += 1
 
     def remove_file(self, path: str) -> None:
