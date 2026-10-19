@@ -1,0 +1,127 @@
+"""Funzioni che l'interfaccia può chiamare (window.pywebview.api.*).
+
+Ogni risposta ha la forma {"ok": true, "data": ...} oppure
+{"ok": false, "error": "<codice>", "detail": "..."} così l'interfaccia
+può mostrare un messaggio tradotto senza dover interpretare eccezioni.
+"""
+from __future__ import annotations
+
+import functools
+import logging
+
+from .core.index import Indexer
+from .core.workspace import Workspace, WorkspaceError
+from .settings import Settings
+
+log = logging.getLogger("codemap")
+
+
+def _envelope(fn):
+    @functools.wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        try:
+            return {"ok": True, "data": fn(self, *args, **kwargs)}
+        except WorkspaceError as exc:
+            return {"ok": False, "error": exc.code, "detail": exc.detail}
+        except Exception as exc:  # noqa: BLE001 - mai far cadere l'interfaccia
+            log.exception("Errore in %s", fn.__name__)
+            return {"ok": False, "error": "internal", "detail": type(exc).__name__}
+    return wrapper
+
+
+class Api:
+    def __init__(self, settings: Settings, dialog=None) -> None:
+        # Gli attributi con "_" non vengono esposti all'interfaccia.
+        self._settings = settings
+        self._workspace: Workspace | None = None
+        self._edit_mode = False
+        self._dialog = dialog  # funzione che apre il selettore cartelle
+        self._indexer = Indexer()
+
+    def _ws(self) -> Workspace:
+        if self._workspace is None:
+            raise WorkspaceError("no_folder")
+        return self._workspace
+
+    # -- impostazioni -------------------------------------------------------
+    @_envelope
+    def get_settings(self) -> dict:
+        return self._settings.data
+
+    @_envelope
+    def save_settings(self, changes: dict) -> dict:
+        return self._settings.update(changes)
+
+    # -- cartella -----------------------------------------------------------
+    def _open(self, path: str) -> dict:
+        self._workspace = Workspace(path)
+        self._edit_mode = False  # ogni nuova cartella parte in sola lettura
+        self._settings.update({"last_folder": str(self._workspace.root)})
+        self._indexer.start(self._workspace)  # in background
+        return {"root": str(self._workspace.root), "name": self._workspace.name}
+
+    @_envelope
+    def choose_folder(self) -> dict | None:
+        if self._dialog is None:
+            raise WorkspaceError("no_dialog")
+        start = self._settings.data.get("last_folder") or ""
+        chosen = self._dialog(start)
+        if not chosen:
+            return None  # l'utente ha annullato
+        return self._open(chosen)
+
+    @_envelope
+    def open_last_folder(self) -> dict | None:
+        last = self._settings.data.get("last_folder")
+        if not last:
+            return None
+        try:
+            return self._open(last)
+        except WorkspaceError:
+            return None
+
+    @_envelope
+    def list_dir(self, rel: str = "") -> list:
+        return self._ws().list_dir(rel)
+
+    @_envelope
+    def read_file(self, rel: str) -> dict:
+        return self._ws().read_file(rel)
+
+    # -- modifica -----------------------------------------------------------
+    @_envelope
+    def set_edit_mode(self, enabled: bool) -> bool:
+        self._edit_mode = bool(enabled)
+        return self._edit_mode
+
+    @_envelope
+    def write_file(self, rel: str, content: str, expected_mtime_ns=None,
+                   encoding: str = "utf-8") -> dict:
+        if not self._edit_mode:
+            raise WorkspaceError("read_only")
+        if not isinstance(content, str):
+            raise WorkspaceError("bad_request")
+        mtime = int(expected_mtime_ns) if expected_mtime_ns is not None else None
+        ws = self._ws()
+        result = ws.write_file(rel, content, mtime, encoding)
+        self._indexer.update_file(ws, result["path"])  # l'indice segue le modifiche
+        return result
+
+    # -- indice -------------------------------------------------------------
+    @_envelope
+    def index_status(self) -> dict:
+        self._ws()
+        return self._indexer.status()
+
+    @_envelope
+    def lookup(self, rel: str, word: str, line: int, col: int) -> dict:
+        ws = self._ws()
+        path = ws.relative(ws.resolve(rel))
+        if not isinstance(word, str) or len(word) > 200:
+            raise WorkspaceError("bad_request")
+        return self._indexer.index.lookup(path, word, int(line), int(col))
+
+    @_envelope
+    def outline(self, rel: str) -> list:
+        ws = self._ws()
+        return self._indexer.index.outline(ws.relative(ws.resolve(rel)))

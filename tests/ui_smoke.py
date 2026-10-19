@@ -1,0 +1,166 @@
+"""Controllo dell'interfaccia in un browser headless, con il backend Python vero.
+
+Facoltativo (richiede: pip install playwright && python -m playwright install chromium).
+Uso:  python tests/ui_smoke.py [cartella_screenshot]
+"""
+import functools
+import http.server
+import shutil
+import sys
+import tempfile
+import threading
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from codemap.api import Api  # noqa: E402
+from codemap.settings import Settings  # noqa: E402
+
+METHODS = ["get_settings", "save_settings", "choose_folder", "open_last_folder",
+           "list_dir", "read_file", "set_edit_mode", "write_file",
+           "index_status", "lookup", "outline"]
+FIXTURE = ROOT / "tests" / "fixtures" / "py_demo"
+
+
+def serve(directory: Path) -> int:
+    class Quiet(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+    handler = functools.partial(Quiet, directory=str(directory))
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return httpd.server_address[1]
+
+
+def line_of(path: Path, needle: str) -> int:
+    for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if needle in line:
+            return n
+    raise AssertionError(needle)
+
+
+def main(shots: Path) -> None:
+    tmp = Path(tempfile.mkdtemp())
+    proj = tmp / "py_demo"
+    shutil.copytree(FIXTURE, proj)
+    (proj / "run.sh").write_text("#!/bin/bash\npython3 -m app.main\n", encoding="utf-8")
+    main_py = proj / "app" / "main.py"
+    api = Api(Settings(tmp / "settings.json"), dialog=lambda start: str(proj))
+
+    port = serve(ROOT / "codemap" / "ui")
+    errors = []
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page(viewport={"width": 1320, "height": 820})
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.on("console", lambda m: m.type == "error" and errors.append(m.text))
+        for name in METHODS:
+            page.expose_function("py_" + name, getattr(api, name))
+        page.add_init_script(
+            "window.pywebview={api:{" + ",".join(f"{m}:(...a)=>window.py_{m}(...a)" for m in METHODS) + "}};"
+        )
+
+        def cursor(line, col):
+            page.evaluate(f"(() => {{ const e = monaco.editor.getEditors()[0]; e.focus(); e.setPosition({{lineNumber:{line}, column:{col}}}); }})()")
+
+        def current_line():
+            return page.evaluate("monaco.editor.getEditors()[0].getPosition().lineNumber")
+
+        def wait_path(path):
+            page.wait_for_function(f"document.getElementById('filebar-path').textContent === {path!r}")
+
+        page.goto(f"http://127.0.0.1:{port}/index.html")
+        page.wait_for_selector("#btn-open-2")
+        page.wait_for_function("window.monaco !== undefined", timeout=20000)
+        page.screenshot(path=str(shots / "1-benvenuto.png"))
+
+        # --- M2: indice ----------------------------------------------------
+        page.click("#btn-open-2")
+        page.wait_for_function("document.getElementById('st-index').textContent.startsWith('Indice:')")
+        assert "6 file" in page.text_content("#st-index"), page.text_content("#st-index")
+        page.click('.node.dir[data-path="app"]')
+        page.click('.node.file[data-path="app/main.py"]')
+        wait_path("app/main.py")
+
+        call_line = line_of(main_py, "    saluta(nome)")
+        cursor(call_line, 6)
+        page.wait_for_selector(".def .match.import")
+        first = page.locator(".def").first
+        assert "app/servizi/saluti.py" in first.text_content()
+        assert "main" in page.text_content("#rel-scope")
+        page.screenshot(path=str(shots / "2-relazioni.png"))
+
+        first.click()                                        # salto alla definizione
+        wait_path("app/servizi/saluti.py")
+        assert current_line() == line_of(proj / "app/servizi/saluti.py", "def saluta")
+        assert page.is_enabled("#btn-back")
+        page.click("#btn-back")                              # e ritorno
+        wait_path("app/main.py")
+        assert current_line() == call_line
+
+        cursor(line_of(main_py, "S(nome).stampa()"), 5)      # F12 su un alias di import
+        page.keyboard.press("F12")
+        wait_path("app/servizi/saluti.py")
+        assert current_line() == line_of(proj / "app/servizi/saluti.py", "class Saluto")
+        page.keyboard.press("Alt+ArrowLeft")
+        wait_path("app/main.py")
+
+        cursor(line_of(main_py, "nome = os.environ"), 12)    # "os": libreria standard, non nel progetto
+        page.wait_for_function("document.getElementById('rel-symbol').textContent === 'os'")
+        page.wait_for_function("document.getElementById('rel-note').textContent.includes('Nessuna definizione')")
+        assert "os" in page.text_content("#rel-imports")
+
+        page.click('.node.file[data-path="run.sh"]')         # linguaggio non ancora analizzato
+        wait_path("run.sh")
+        cursor(2, 3)
+        page.wait_for_function("document.getElementById('rel-note').textContent.includes('M4')")
+        page.click('.node.file[data-path="app/main.py"]')
+        wait_path("app/main.py")
+
+        # --- M1: lettura/modifica -----------------------------------------
+        cursor(1, 1)
+        page.keyboard.type("XYZ")
+        assert "XYZ" not in main_py.read_text(encoding="utf-8")
+        page.click("#mode-edit")
+        cursor(1, 1)
+        page.keyboard.type("def aggiunta():\n    pass\n")
+        assert page.is_visible("#dirty")
+        page.keyboard.press("Control+s")
+        page.wait_for_function("document.getElementById('dirty').hidden")
+        assert main_py.read_text(encoding="utf-8").startswith("def aggiunta():")
+        cursor(1, 6)                                         # l'indice segue il salvataggio
+        page.wait_for_selector(".def .match.here")
+
+        page.keyboard.type("altro ")
+        page.click('.node.file[data-path="run.sh"]')
+        page.wait_for_selector("#dialog:not([hidden])")
+        page.click('[data-choice="discard"]')
+        wait_path("run.sh")
+        assert "altro" not in main_py.read_text(encoding="utf-8")
+
+        # --- tema, lingua, lato dell'albero ---------------------------------
+        page.click('.node.file[data-path="app/main.py"]')
+        wait_path("app/main.py")
+        cursor(line_of(main_py, "    saluta(nome)"), 6)
+        page.wait_for_selector(".def .match.import")
+        page.click("#menu summary")
+        page.select_option("#opt-theme", "dark")
+        page.select_option("#opt-lang", "en")
+        page.select_option("#opt-side", "left")
+        page.click(".brand")
+        page.wait_for_function("document.getElementById('st-index').textContent.startsWith('Index:')")
+        page.screenshot(path=str(shots / "3-scuro-en-sinistra.png"))
+        assert page.text_content("#btn-open") == "Open folder"
+        browser.close()
+
+    real_errors = [e for e in errors if "favicon" not in e]
+    assert not real_errors, real_errors
+    print("OK: interfaccia verificata. Screenshot in", shots)
+
+
+if __name__ == "__main__":
+    out = Path(sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp())
+    out.mkdir(parents=True, exist_ok=True)
+    main(out)

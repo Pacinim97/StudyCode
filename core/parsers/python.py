@@ -1,0 +1,302 @@
+"""Parser Python: estrae simboli, import e chiamate da un file .py con tree-sitter.
+
+Cosa entra nell'indice:
+- classi, funzioni, metodi (anche annidati), con firma, docstring e decoratori;
+- variabili a livello di modulo e attributi di classe;
+- attributi assegnati come self.x dentro i metodi (attributi dell'istanza);
+- tutti gli import, con il nome che creano nel file;
+- tutte le chiamate, con la funzione o classe che le contiene.
+
+Le variabili locali delle funzioni non entrano: renderebbero l'indice rumoroso.
+"""
+from __future__ import annotations
+
+import tree_sitter as ts
+import tree_sitter_python as tsp
+
+from ..model import ATTRIBUTE, CLASS, FUNCTION, METHOD, VARIABLE, Call, FileIndex, Import, Symbol
+from .base import LineMap, count_errors, one_line, text_of
+
+_LANGUAGE = ts.Language(tsp.language())
+
+_PATTERN_TYPES = {"pattern_list", "tuple_pattern", "list_pattern", "list_splat_pattern"}
+
+
+def module_name_for(path: str) -> str | None:
+    """'pkg/util.py' -> 'pkg.util'; 'pkg/__init__.py' -> 'pkg'."""
+    if not path.endswith((".py", ".pyi", ".pyw")):
+        return None
+    stem = path.rsplit(".", 1)[0]
+    parts = [p for p in stem.split("/") if p]
+    if parts and parts[-1] == "__init__":
+        parts.pop()
+    return ".".join(parts) if parts else None
+
+
+class _Scope:
+    __slots__ = ("qualname", "kind", "self_name", "class_qualname")
+
+    def __init__(self, qualname="", kind="module", self_name=None, class_qualname=None):
+        self.qualname = qualname
+        self.kind = kind                    # module | class | function
+        self.self_name = self_name          # primo parametro di un metodo ("self")
+        self.class_qualname = class_qualname  # classe del metodo, per gli attributi self.x
+
+
+class PythonParser:
+    language = "python"
+
+    def __init__(self) -> None:
+        self._parser = ts.Parser(_LANGUAGE)
+
+    def parse(self, text: str, path: str) -> FileIndex:
+        source = text.encode("utf-8")
+        tree = self._parser.parse(source)
+        root = tree.root_node
+        walker = _Walker(path, LineMap(source))
+        walker.run(root)
+        index = FileIndex(path=path, language=self.language, module=module_name_for(path))
+        index.symbols = sorted(walker.symbols, key=lambda s: (s.line, s.col))
+        index.imports = walker.imports
+        index.calls = walker.calls
+        index.errors = count_errors(root)
+        index.lines = walker.lines.line_count
+        return index
+
+
+class _Walker:
+    def __init__(self, path: str, lines: LineMap) -> None:
+        self.path = path
+        self.lines = lines
+        self.symbols: list[Symbol] = []
+        self.imports: list[Import] = []
+        self.calls: list[Call] = []
+        self._ids: set[str] = set()
+        self._seen_vars: set[tuple[str, str]] = set()  # (contenitore, nome) già registrati
+
+    # -- giro principale (iterativo: niente limiti di ricorsione) --------------
+    def run(self, root) -> None:
+        stack: list[tuple[object, _Scope]] = [(root, _Scope())]
+        while stack:
+            node, scope = stack.pop()
+            kids = self._visit(node, scope)
+            # in ordine inverso, così i figli vengono visitati dall'alto in basso
+            for child, child_scope in reversed(kids):
+                stack.append((child, child_scope))
+
+    def _visit(self, node, scope: _Scope) -> list:
+        t = node.type
+        if t == "decorated_definition":
+            decorators = [one_line(text_of(d)[1:], 120) for d in node.children if d.type == "decorator"]
+            definition = node.child_by_field_name("definition")
+            kids = [(d, scope) for d in node.children if d.type == "decorator"]
+            if definition is not None:
+                kids += self._definition(definition, scope, decorators)
+            return kids
+        if t in ("function_definition", "class_definition"):
+            return self._definition(node, scope, [])
+        if t == "import_statement":
+            self._import(node, scope)
+            return []
+        if t == "import_from_statement":
+            self._import_from(node, scope)
+            return []
+        if t == "call":
+            self._call(node, scope)
+        elif t == "assignment":
+            self._assignment(node, scope)
+        return [(c, scope) for c in node.named_children]
+
+    # -- definizioni ---------------------------------------------------------
+    def _definition(self, node, scope: _Scope, decorators: list[str]) -> list:
+        name_node = node.child_by_field_name("name")
+        body = node.child_by_field_name("body")
+        if name_node is None:
+            return [(c, scope) for c in node.named_children]
+        name = text_of(name_node)
+        qualname = f"{scope.qualname}.{name}" if scope.qualname else name
+        kids: list = []
+
+        if node.type == "class_definition":
+            bases_node = node.child_by_field_name("superclasses")
+            bases = []
+            if bases_node is not None:
+                bases = [one_line(text_of(b), 120) for b in bases_node.named_children
+                         if b.type != "keyword_argument"]
+                kids.append((bases_node, scope))  # le basi si valutano fuori dalla classe
+            self._add(node, name_node, name, qualname, CLASS, scope,
+                      signature=f"class {name}" + (f"({', '.join(bases)})" if bases else ""),
+                      doc=_docstring(body), decorators=decorators, bases=bases)
+            inner = _Scope(qualname, "class")
+        else:
+            params_node = node.child_by_field_name("parameters")
+            ret = node.child_by_field_name("return_type")
+            is_async = bool(node.children) and node.children[0].type == "async"
+            params = _param_names(params_node)
+            kind = METHOD if scope.kind == "class" else FUNCTION
+            sig = f"{'async ' if is_async else ''}def {name}{text_of(params_node) if params_node else '()'}"
+            if ret is not None:
+                sig += f" -> {text_of(ret)}"
+            self._add(node, name_node, name, qualname, kind, scope,
+                      signature=one_line(sig), doc=_docstring(body), params=params,
+                      decorators=decorators, is_async=is_async)
+            self_name = None
+            class_qualname = None
+            if kind == METHOD and params and not params[0].startswith("*") \
+                    and "staticmethod" not in decorators:
+                self_name, class_qualname = params[0], scope.qualname
+            inner = _Scope(qualname, "function", self_name, class_qualname)
+            # valori predefiniti e annotazioni si valutano fuori dalla funzione
+            for extra in (params_node, ret):
+                if extra is not None:
+                    kids.append((extra, scope))
+        if body is not None:
+            kids.append((body, inner))
+        return kids
+
+    def _add(self, node, name_node, name, qualname, kind, scope, **extra) -> Symbol:
+        sid = f"{self.path}::{qualname}"
+        if sid in self._ids:  # ridefinizione con lo stesso nome (es. in un if/else)
+            sid = f"{sid}@{node.start_point[0] + 1}"
+        self._ids.add(sid)
+        line, col = self.lines.start(node)
+        end_line, end_col = self.lines.end(node)
+        name_line, name_col = self.lines.start(name_node)
+        sym = Symbol(id=sid, name=name, qualname=qualname, kind=kind, path=self.path,
+                     line=line, col=col, end_line=end_line, end_col=end_col,
+                     name_line=name_line, name_col=name_col, parent=scope.qualname, **extra)
+        self.symbols.append(sym)
+        return sym
+
+    # -- variabili e attributi --------------------------------------------------
+    def _assignment(self, node, scope: _Scope) -> None:
+        targets = []
+        current = node
+        while current is not None and current.type == "assignment":  # a = b = 1
+            left = current.child_by_field_name("left")
+            if left is not None:
+                targets.append(left)
+            current = current.child_by_field_name("right")
+        for left in targets:
+            for target in _flatten_targets(left):
+                if target.type == "identifier" and scope.kind in ("module", "class"):
+                    kind = VARIABLE if scope.kind == "module" else ATTRIBUTE
+                    self._add_var(node, target, text_of(target), scope.qualname, kind)
+                elif (target.type == "attribute" and scope.self_name
+                      and scope.class_qualname is not None):
+                    obj = target.child_by_field_name("object")
+                    attr = target.child_by_field_name("attribute")
+                    if obj is not None and attr is not None and obj.type == "identifier" \
+                            and text_of(obj) == scope.self_name:
+                        self._add_var(node, attr, text_of(attr), scope.class_qualname, ATTRIBUTE)
+
+    def _add_var(self, node, name_node, name, container: str, kind: str) -> None:
+        key = (container, name)
+        if key in self._seen_vars:
+            return  # conta solo la prima assegnazione
+        self._seen_vars.add(key)
+        qualname = f"{container}.{name}" if container else name
+        stmt = node.parent if node.parent is not None and node.parent.type == "expression_statement" else node
+        self._add(stmt, name_node, name, qualname, kind, _Scope(container),
+                  signature=one_line(text_of(stmt), 160))
+
+    # -- import -------------------------------------------------------------
+    def _import(self, node, scope: _Scope) -> None:
+        line, col = self.lines.start(node)
+        for item in node.children_by_field_name("name"):
+            if item.type == "aliased_import":
+                module = text_of(item.child_by_field_name("name"))
+                bound = text_of(item.child_by_field_name("alias"))
+            else:
+                module = text_of(item)
+                bound = module.split(".")[0]
+            self.imports.append(Import(self.path, line, col, "import", module, None, bound, scope.qualname))
+
+    def _import_from(self, node, scope: _Scope) -> None:
+        line, col = self.lines.start(node)
+        module_node = node.child_by_field_name("module_name")
+        module = text_of(module_node) if module_node is not None else ""
+        names = node.children_by_field_name("name")
+        if any(c.type == "wildcard_import" for c in node.children):
+            self.imports.append(Import(self.path, line, col, "from", module, "*", "*", scope.qualname))
+        for item in names:
+            if item.type == "aliased_import":
+                name = text_of(item.child_by_field_name("name"))
+                bound = text_of(item.child_by_field_name("alias"))
+            else:
+                name = bound = text_of(item)
+            self.imports.append(Import(self.path, line, col, "from", module, name, bound, scope.qualname))
+
+    # -- chiamate -----------------------------------------------------------
+    def _call(self, node, scope: _Scope) -> None:
+        fn = node.child_by_field_name("function")
+        if fn is None:
+            return
+        name = receiver = None
+        if fn.type == "identifier":
+            name = text_of(fn)
+        elif fn.type == "attribute":
+            attr = fn.child_by_field_name("attribute")
+            obj = fn.child_by_field_name("object")
+            name = text_of(attr) if attr is not None else None
+            receiver = one_line(text_of(obj), 200) if obj is not None else None
+        line, col = self.lines.start(fn)
+        _, end_col = self.lines.end(fn)
+        self.calls.append(Call(self.path, line, col, end_col, one_line(text_of(fn), 200),
+                               name, receiver, scope.qualname))
+
+
+def _flatten_targets(node):
+    if node.type in _PATTERN_TYPES:
+        for child in node.named_children:
+            yield from _flatten_targets(child)
+    else:
+        yield node
+
+
+def _param_names(params) -> list[str]:
+    if params is None:
+        return []
+    names = []
+    for p in params.named_children:
+        t = p.type
+        if t == "identifier":
+            names.append(text_of(p))
+        elif t in ("default_parameter", "typed_default_parameter"):
+            n = p.child_by_field_name("name")
+            if n is not None:
+                names.append(text_of(n))
+        elif t == "typed_parameter":
+            inner = next((c for c in p.named_children if c.type in
+                          ("identifier", "list_splat_pattern", "dictionary_splat_pattern")), None)
+            if inner is not None:
+                names.extend(_param_names_from(inner))
+        elif t in ("list_splat_pattern", "dictionary_splat_pattern"):
+            names.extend(_param_names_from(p))
+    return names
+
+
+def _param_names_from(node) -> list[str]:
+    if node.type == "identifier":
+        return [text_of(node)]
+    ident = next((c for c in node.named_children if c.type == "identifier"), None)
+    if ident is None:
+        return []
+    prefix = "*" if node.type == "list_splat_pattern" else "**"
+    return [prefix + text_of(ident)]
+
+
+def _docstring(body) -> str | None:
+    if body is None or not body.named_children:
+        return None
+    first = body.named_children[0]
+    if first.type != "expression_statement" or not first.named_children:
+        return None
+    string = first.named_children[0]
+    if string.type != "string":
+        return None
+    content = "".join(text_of(c) for c in string.named_children if c.type == "string_content")
+    for line in content.splitlines():
+        if line.strip():
+            return one_line(line, 200)
+    return None

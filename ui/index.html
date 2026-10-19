@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<!-- Nessuna risorsa esterna: tutto è nella cartella vendor, l'app funziona offline. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; worker-src 'self' blob:; connect-src 'self'">
+<title>CodeMap</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">CodeMap</div>
+  <div class="crumb" id="crumb" aria-live="polite"></div>
+  <div class="tools">
+    <button type="button" id="btn-open" class="btn primary" data-i18n="open_folder">Apri cartella</button>
+    <div class="seg" role="group" id="mode" aria-label="Modalità">
+      <button type="button" id="mode-read" class="seg-btn on" aria-pressed="true" data-i18n="mode_read">Lettura</button>
+      <button type="button" id="mode-edit" class="seg-btn" aria-pressed="false" data-i18n="mode_edit">Modifica</button>
+    </div>
+    <button type="button" id="btn-save" class="btn" data-i18n="save" hidden>Salva</button>
+    <span class="sep" aria-hidden="true"></span>
+    <button type="button" id="toggle-tree" class="chip on" aria-pressed="true" data-i18n="panel_tree">Albero</button>
+    <button type="button" id="toggle-rel" class="chip on" aria-pressed="true" data-i18n="panel_relations">Relazioni</button>
+    <details class="menu" id="menu">
+      <summary class="btn icon" aria-label="Impostazioni">⚙</summary>
+      <div class="menu-body">
+        <label><span data-i18n="tree_side">Albero a</span>
+          <select id="opt-side"><option value="right" data-i18n="side_right">destra</option><option value="left" data-i18n="side_left">sinistra</option></select></label>
+        <label><span data-i18n="theme">Tema</span>
+          <select id="opt-theme"><option value="system" data-i18n="theme_system">Sistema</option><option value="light" data-i18n="theme_light">Chiaro</option><option value="dark" data-i18n="theme_dark">Scuro</option></select></label>
+        <label><span data-i18n="language">Lingua</span>
+          <select id="opt-lang"><option value="it">Italiano</option><option value="en">English</option></select></label>
+      </div>
+    </details>
+  </div>
+</header>
+
+<main class="workbench" id="workbench">
+  <section class="pane-code" id="pane-code">
+    <div class="filebar" id="filebar">
+      <button type="button" id="btn-back" class="btn small" disabled title="Alt+←">← <span data-i18n="back">Indietro</span></button>
+      <span id="filebar-path" class="muted"></span><span id="dirty" class="dirty" hidden>●</span>
+    </div>
+    <div class="editor-wrap">
+      <div id="editor" class="editor" hidden></div>
+      <div id="welcome" class="welcome">
+        <h1 data-i18n="welcome_title">Apri un progetto per iniziare</h1>
+        <p data-i18n="welcome_text"></p>
+        <button type="button" id="btn-open-2" class="btn primary" data-i18n="open_folder">Apri cartella</button>
+        <p class="last" id="last-folder" hidden><span data-i18n="welcome_last">Ultima cartella</span>: <code id="last-path"></code>
+          <button type="button" id="btn-reopen" class="btn small" data-i18n="welcome_reopen">Riapri</button></p>
+      </div>
+    </div>
+    <div class="splitter h" id="split-rel" role="separator" aria-orientation="horizontal" tabindex="0"></div>
+    <section class="pane-rel" id="pane-rel">
+      <h2 class="pane-title" data-i18n="relations_title">Relazioni</h2>
+      <div class="rel-body" id="rel-body">
+        <p class="rel-head"><span data-i18n="relations_cursor">Simbolo sotto il cursore</span>: <code id="rel-symbol">—</code><span id="rel-scope" class="muted"></span></p>
+        <div id="rel-imports" class="rel-imports"></div>
+        <div id="rel-defs" class="rel-defs" role="list"></div>
+        <p id="rel-note" class="muted rel-note"></p>
+        <p class="muted rel-hint"><span data-i18n="relations_m3"></span> <span data-i18n="f12_hint"></span></p>
+      </div>
+    </section>
+  </section>
+  <div class="splitter v" id="split-tree" role="separator" aria-orientation="vertical" tabindex="0"></div>
+  <aside class="pane-tree" id="pane-tree">
+    <h2 class="pane-title"><span data-i18n="tree_title">Struttura del progetto</span></h2>
+    <div class="tree" id="tree" role="tree"></div>
+  </aside>
+</main>
+
+<footer class="statusbar">
+  <span id="st-mode"></span>
+  <span id="st-lang"></span>
+  <span id="st-lines"></span>
+  <span id="st-enc"></span>
+  <span id="st-index" class="right"></span>
+  <span id="st-pos"></span>
+</footer>
+
+<div class="toast" id="toast" role="status" hidden></div>
+
+<div class="dialog-backdrop" id="dialog" hidden>
+  <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="dlg-title">
+    <h2 id="dlg-title" data-i18n="unsaved_title">Modifiche non salvate</h2>
+    <p id="dlg-text"></p>
+    <div class="dlg-actions">
+      <button type="button" class="btn" data-choice="cancel" data-i18n="unsaved_cancel">Annulla</button>
+      <button type="button" class="btn" data-choice="discard" data-i18n="unsaved_discard">Scarta</button>
+      <button type="button" class="btn primary" data-choice="save" data-i18n="unsaved_save">Salva</button>
+    </div>
+  </div>
+</div>
+
+<script src="i18n.js"></script>
+<script src="vendor/monaco/vs/loader.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
