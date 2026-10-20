@@ -24,6 +24,7 @@
     <button type="button" id="toggle-tree" class="chip on" aria-pressed="true" data-i18n="panel_tree">Albero</button>
     <button type="button" id="toggle-rel" class="chip on" aria-pressed="true" data-i18n="panel_relations">Relazioni</button>
     <button type="button" id="toggle-flow" class="chip" aria-pressed="false" data-i18n="panel_flow" data-i18n-title="flow_hint">Flusso</button>
+    <button type="button" id="btn-print" class="btn" data-i18n="print" data-i18n-title="print_hint">Stampa</button>
     <details class="menu" id="menu">
       <summary class="btn icon" aria-label="Impostazioni">⚙</summary>
       <div class="menu-body">
@@ -146,6 +147,22 @@
   </div>
 </div>
 
+<div class="dialog-backdrop" id="print-dlg" hidden>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="print-title">
+    <h2 id="print-title" data-i18n="print_title">Stampa o salva in PDF</h2>
+    <fieldset class="print-what">
+      <label><input type="checkbox" id="print-code"> <span data-i18n="print_code">Codice del file aperto</span> <span class="muted" id="print-code-name"></span></label>
+      <label><input type="checkbox" id="print-rel"> <span data-i18n="print_rel">Collegamenti Prima / Dopo del nodo</span> <span class="muted" id="print-rel-name"></span></label>
+      <label><input type="checkbox" id="print-flow"> <span data-i18n="print_flow">Vista di flusso</span> <span class="muted" id="print-flow-name"></span></label>
+    </fieldset>
+    <p class="muted" data-i18n="print_pdf_hint"></p>
+    <div class="dlg-actions">
+      <button type="button" class="btn" id="print-cancel" data-i18n="unsaved_cancel">Annulla</button>
+      <button type="button" class="btn primary" id="print-go" data-i18n="print_go">Stampa…</button>
+    </div>
+  </div>
+</div>
+
 <div class="dialog-backdrop" id="picker" hidden>
   <div class="dialog picker" role="dialog" aria-modal="true" aria-labelledby="picker-title">
     <h2 id="picker-title" data-i18n="annotate_title">Dove porta questa chiamata?</h2>
@@ -160,6 +177,8 @@
     </div>
   </div>
 </div>
+
+<div id="print-root" class="print-root" aria-hidden="true"></div>
 
 <script src="i18n.js"></script>
 <script src="vendor/monaco/vs/loader.js"></script>

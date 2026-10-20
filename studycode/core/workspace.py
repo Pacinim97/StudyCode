@@ -13,7 +13,7 @@ from pathlib import Path
 # Cartelle che non servono a studiare il codice e rallentano l'albero.
 IGNORED_DIRS = frozenset({
     ".git", ".hg", ".svn",
-    "node_modules", "__pycache__", ".venv", "venv", "env",
+    "node_modules", "__pycache__", ".venv", ".venv-build", "venv", "env",
     ".mypy_cache", ".pytest_cache", ".ruff_cache", ".tox",
     ".idea", ".gradle", "target",
     ".studycode",   # dati di StudyCode (annotazioni): non è codice del progetto

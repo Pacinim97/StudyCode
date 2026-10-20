@@ -12,10 +12,51 @@ from .settings import Settings
 UI_DIR = Path(__file__).resolve().parent / "ui"
 
 
+def self_check() -> list[str]:
+    """Controllo dell'installazione senza aprire finestre (usato dal build dell'.exe):
+    restituisce l'elenco dei problemi, vuoto se è tutto a posto."""
+    problems = []
+    for rel in ("index.html", "app.js", "app.css", "i18n.js", "vendor/monaco/vs/loader.js",
+                "vendor/monaco/vs/editor/editor.main.js"):
+        if not (UI_DIR / rel).is_file():
+            problems.append(f"manca ui/{rel}")
+    from .core.parsers import get_parser
+    samples = {"python": "def f():\n    return g()\n", "javascript": "export function f() { return g(); }\n"}
+    for lang, code in samples.items():
+        try:
+            fi = get_parser(lang).parse(code, f"x.{'py' if lang == 'python' else 'js'}")
+            if not any(s.name == "f" for s in fi.symbols):
+                problems.append(f"parser {lang}: risultato inatteso")
+        except Exception as exc:  # noqa: BLE001
+            problems.append(f"parser {lang}: {type(exc).__name__}: {exc}")
+    try:
+        import webview  # noqa: F401
+        if sys.platform == "win32":  # carica .NET e WebView2 senza aprire finestre
+            import webview.platforms.winforms  # noqa: F401
+    except Exception as exc:  # noqa: BLE001
+        problems.append(f"pywebview: {type(exc).__name__}: {exc}")
+    return problems
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="studycode", description="Esploratore di codice locale")
     parser.add_argument("--debug", action="store_true", help="apre gli strumenti di sviluppo")
+    parser.add_argument("--check", nargs="?", const="-", metavar="FILE",
+                        help="controlla l'installazione senza aprire la finestra (codice di uscita 0 = ok)")
+    parser.add_argument("--version", action="store_true", help="mostra la versione")
     args = parser.parse_args(argv)
+    from . import __version__
+    if args.version:
+        print(f"StudyCode {__version__}")
+        return
+    if args.check:
+        problems = self_check()
+        report = f"StudyCode {__version__}: " + ("ok" if not problems else "PROBLEMI\n" + "\n".join(problems)) + "\n"
+        if args.check == "-":
+            print(report, end="")
+        else:
+            Path(args.check).write_text(report, encoding="utf-8")
+        raise SystemExit(1 if problems else 0)
     logging.basicConfig(level=logging.DEBUG if args.debug else logging.WARNING)
 
     import webview  # importato qui: i test non hanno bisogno della parte grafica
@@ -34,7 +75,7 @@ def main(argv: list[str] | None = None) -> None:
     api = Api(settings, dialog=pick_folder)
     dark = settings.data.get("theme") == "dark"
     window = webview.create_window(
-        "StudyCode",
+        f"StudyCode {__version__}",
         url=str(UI_DIR / "index.html"),
         js_api=api,
         width=1320,

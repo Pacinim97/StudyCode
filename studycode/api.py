@@ -71,6 +71,11 @@ class Api:
 
     # -- impostazioni -------------------------------------------------------
     @_envelope
+    def app_info(self) -> dict:
+        from . import __version__
+        return {"version": __version__}
+
+    @_envelope
     def get_settings(self) -> dict:
         return self._settings.data
 

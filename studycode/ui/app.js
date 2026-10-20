@@ -929,6 +929,7 @@ function renderFlow() {
 
   const L = D.lanes.length;
   grid.style.gridTemplateColumns = `2.75rem repeat(${L}, minmax(11.5rem, 1fr))`;
+  grid.style.setProperty("--lanes", String(L));
   grid.append(el("div", "lane-head corner"));
   D.lanes.forEach((ln, i) => {
     const h = el("div", "lane-head");
@@ -1038,6 +1039,97 @@ function resetFlow() {
   const F = state.flow;
   Object.assign(F, { entries: null, entry: null, custom: null, data: null, sel: -1 });
   if (F.on) { renderFlow(); loadFlowEntries(); }
+}
+
+// ---------- stampa ed export PDF (M5) ----------
+// Si stampa una pagina pulita (codice colorato con i numeri di riga, collegamenti, flusso)
+// con la finestra di stampa di Windows: «Salva come PDF» o «Microsoft Print to PDF» danno il PDF.
+// Niente rete, niente programmi esterni.
+function openPrint() {
+  const hasFile = !!state.file, hasRel = !!state.rel?.focus, hasFlow = !!state.flow.data;
+  if (!hasFile && !hasRel && !hasFlow) { toast(t("print_nothing"), true); return; }
+  const set = (id, ok, name) => {
+    $(id).disabled = !ok;
+    $(id).checked = ok;
+    $(id + "-name").textContent = ok ? name : "";
+  };
+  set("print-code", hasFile, state.file?.path || "");
+  set("print-rel", hasRel, hasRel ? (state.rel.focus.kind === "module" ? state.rel.focus.path : state.rel.focus.qualname) : "");
+  set("print-flow", hasFlow, hasFlow ? entryLabel(state.flow.data.entry) : "");
+  if (hasFlow && state.flow.on) { $("print-code").checked = false; $("print-rel").checked = false; }
+  $("print-dlg").hidden = false;
+  $("print-go").focus();
+}
+function closePrint() { $("print-dlg").hidden = true; }
+function printHeader(title, sub) {
+  const h = el("header", "p-head");
+  h.append(el("h1", "", title));
+  const meta = [state.folder?.name, sub, new Date().toLocaleString(state.settings.lang === "en" ? "en-GB" : "it-IT"),
+    "StudyCode " + (state.version || "")].filter(Boolean);
+  h.append(el("p", "", meta.join("  ·  ")));
+  return h;
+}
+async function printCode(root) {
+  const m = state.monaco, model = state.editor.getModel();
+  const sec = el("section", "p-sec p-code");
+  sec.append(printHeader(state.file.path, `${state.file.language}, ${model.getLineCount()} ${t("status_lines")}`));
+  const html = await m.editor.colorize(model.getValue(), model.getLanguageId(), { tabSize: 4 });
+  // Monaco mette i colori dei token in un foglio di stile valido solo a schermo: li copiamo per la stampa
+  const rules = [];
+  for (const sheet of document.styleSheets) {
+    let list = [];
+    try { list = [...sheet.cssRules]; } catch (e) { continue; }
+    for (const r of list) if (/^\.mtk\d+|^\.mtk[ib]/.test(r.selectorText || "")) rules.push(".print-root " + r.cssText);
+  }
+  const style = el("style");
+  style.textContent = rules.join("\n");
+  sec.append(style);
+  const lines = html.split(/<br\/?>/);
+  if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+  const body = el("div", "p-lines");
+  const parts = [];
+  lines.forEach((ln, i) => { parts.push(`<div class="p-ln"><span class="p-no">${i + 1}</span><span class="p-tx">${ln || " "}</span></div>`); });
+  body.innerHTML = parts.join("");  // HTML prodotto da Monaco: il testo del file è già protetto
+  sec.append(body);
+  root.append(sec);
+}
+function printRelations(root) {
+  const f = state.rel.focus;
+  const sec = el("section", "p-sec p-rel");
+  sec.append(printHeader(t("print_rel"), f.kind === "module" ? f.path : `${f.qualname} — ${f.path}:${f.name_line}`));
+  sec.append($("focus").cloneNode(true), $("cols").cloneNode(true));
+  root.append(sec);
+}
+function printFlow(root) {
+  const D = state.flow.data;
+  const sec = el("section", "p-sec p-flow");
+  sec.append(printHeader(t("print_flow"), `${entryLabel(D.entry)}, ${t(state.flow.group === "package" ? "flow_packages" : "flow_modules").toLowerCase()}, ${t("flow_depth").toLowerCase()} ${D.depth}`));
+  sec.append($("flow-sum").cloneNode(true), $("flow-grid").cloneNode(true));
+  root.append(sec);
+}
+async function doPrint() {
+  const root = $("print-root");
+  root.replaceChildren();
+  const want = { code: $("print-code").checked, rel: $("print-rel").checked, flow: $("print-flow").checked };
+  closePrint();
+  if (!want.code && !want.rel && !want.flow) return;
+  const m = state.monaco;
+  const dark = effectiveTheme() === "dark";
+  if (dark) m.editor.setTheme("studycode-light");  // colori del codice leggibili su carta
+  try {
+    if (want.code && state.file) await printCode(root);
+    if (want.rel && state.rel?.focus) printRelations(root);
+    if (want.flow && state.flow.data) printFlow(root);
+  } catch (e) { console.error(e); toast(t("err_internal"), true); }
+  document.body.classList.add("printing");
+  const done = () => {
+    document.body.classList.remove("printing");
+    root.replaceChildren();
+    if (dark) m.editor.setTheme("studycode-dark");
+    window.removeEventListener("afterprint", done);
+  };
+  window.addEventListener("afterprint", done);
+  setTimeout(() => window.print(), 30);
 }
 
 // ---------- modalità analisi e punti sensibili ----------
@@ -1196,6 +1288,7 @@ function defineThemes(m) {
 async function init() {
   api = window.pywebview.api;
   state.settings = await call("get_settings");
+  try { state.version = (await call("app_info")).version; } catch (e) { state.version = ""; }
   applyTexts();
   applyTheme();
   applyLayout();
@@ -1242,6 +1335,12 @@ async function init() {
   $("tab-risks").addEventListener("click", () => setRelTab("risks"));
   $("btn-analysis").addEventListener("click", () => setAnalysis(!state.settings.analysis_mode));
   $("toggle-flow").addEventListener("click", () => setFlow(!state.flow.on));
+  $("btn-print").addEventListener("click", openPrint);
+  $("print-cancel").addEventListener("click", closePrint);
+  $("print-go").addEventListener("click", doPrint);
+  $("print-dlg").addEventListener("click", (e) => { if (e.target === $("print-dlg")) closePrint(); });
+  $("print-dlg").addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); closePrint(); } });
+  state.editor.addCommand(m.KeyMod.CtrlCmd | m.KeyCode.KeyP, openPrint);
   $("flow-entry").addEventListener("change", (e) => { state.flow.entry = e.target.value; runFlow(); });
   $("flow-here").addEventListener("click", flowFromHere);
   $("flow-group").addEventListener("click", (e) => {
@@ -1270,6 +1369,7 @@ async function init() {
   document.addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); saveFile(); }
     if (e.altKey && e.key === "ArrowLeft" && !e.target.closest?.(".monaco-editor")) { e.preventDefault(); goBack(); }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "p") { e.preventDefault(); openPrint(); }
   });
   document.addEventListener("click", (e) => { if (!e.target.closest("#menu")) $("menu").open = false; });
 

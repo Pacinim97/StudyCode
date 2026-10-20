@@ -303,3 +303,41 @@ body.analysis .topbar{box-shadow:inset 0 -2px 0 var(--risk)}
 .ftag.conf{color:var(--warn)}
 .ftag.more::after{content:" ▾"}
 @media (prefers-reduced-motion: reduce){.fstep{transition:none}}
+
+/* ---- stampa ed export PDF (M5) ---- */
+.print-root{display:none}
+.print-what{border:0;margin:6px 0 4px;padding:0;display:flex;flex-direction:column;gap:8px}
+.print-what label{display:flex;gap:7px;align-items:baseline;flex-wrap:wrap}
+.print-what input:disabled+span{color:var(--muted)}
+@page{size:A4;margin:14mm 12mm 16mm;@bottom-right{content:counter(page) " / " counter(pages);font:9pt "IBM Plex Sans",sans-serif;color:#5b6578}}
+@page flow{size:A4 landscape;margin:10mm}
+@media print{
+  :root{--paper:#fff;--panel:#f6f7f9;--ink:#111;--muted:#555;--line:#c9ced8;--hover:#eef0f4;color-scheme:light}
+  html,body{height:auto;overflow:visible;background:#fff}
+  body.printing{display:block}
+  body.printing>*:not(.print-root){display:none!important}
+  body.printing .print-root{display:block;color:#111;font:10pt/1.4 var(--f-body)}
+  .p-sec{break-before:page}
+  .p-sec:first-child{break-before:auto}
+  .p-head{border-bottom:1.5pt solid #2c4fa3;margin-bottom:8pt;padding-bottom:4pt}
+  .p-head h1{font:600 13pt var(--f-body);margin:0;word-break:break-all}
+  .p-head p{margin:2pt 0 0;font-size:8.5pt;color:#555}
+  .p-lines{font:8.5pt/1.45 var(--f-mono);white-space:pre-wrap;word-break:break-all}
+  .p-ln{display:grid;grid-template-columns:3.2em minmax(0,1fr);gap:0 .8em;break-inside:avoid}
+  .p-no{text-align:right;color:#8a93a3;user-select:none}
+  .p-rel .cols{display:grid;grid-template-columns:1fr 1fr;gap:10pt}
+  .p-rel .col-list{overflow:visible;max-height:none}
+  .p-rel .act{display:none}
+  .p-rel .tw{visibility:hidden}
+  .p-flow .lane-dir{display:none}
+  .p-rel .rrow{break-inside:avoid}
+  .p-rel .nm,.p-rel .mod{white-space:normal;overflow:visible;word-break:break-all}
+  .p-flow{page:flow}
+  .p-flow .flow-grid{min-width:0;row-gap:2pt;grid-template-columns:2em repeat(var(--lanes,1),minmax(0,1fr))!important;font-size:8.5pt}
+  .p-flow .fs-name{font-size:8.5pt}
+  .p-flow .lane-head{position:static}
+  .p-flow .fstep{break-inside:avoid;padding:2pt 6pt}
+  .p-flow .fstep.sel{background:#fff}
+  .p-flow .fstep.entry{background:#2c4fa3;color:#fff}
+  .p-flow .flow-sum{border:0;padding:0 0 6pt}
+}

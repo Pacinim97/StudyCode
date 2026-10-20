@@ -1,15 +1,24 @@
-# StudyCode
+# StudyCode 1.0 (V1)
 
 Esploratore di codice locale per studiare un progetto: il codice al centro,
 la struttura del progetto di lato e, sotto, le relazioni tra le funzioni anche
 tra moduli diversi. Funziona offline, non usa la rete e non richiede privilegi
 di amministratore.
 
-Stato: **M3.3**. Grafo delle dipendenze per Python e JavaScript, con
-**Prima → nodo → Dopo**: per ogni funzione, classe o costante si vede da cosa
-dipende (chi la crea, cosa chiama, cosa usa) e chi la usa, in qualsiasi modulo.
-Base: M1 (cartella, albero, codice, lettura/modifica) e M2 (indice dei simboli,
-salto alla definizione).
+**Questa è la V1 (versione 1.0.0)**, completa delle milestone M1, M2, M3
+(con M3.2–M3.5) e M5. La M4 (altri linguaggi) è spostata nella V2. Cosa contiene:
+
+- cartella, albero del progetto, codice in Monaco, lettura/modifica, temi
+  chiaro/scuro, italiano/inglese (M1);
+- indice dei simboli per Python e JavaScript, salto alla definizione (M2);
+- grafo **Prima → nodo → Dopo** tra moduli, nodi ponte, oggetti, chiamate
+  dinamiche, decoratori, annotazioni, tipi dedotti (M3, M3.2, M3.3);
+- modalità analisi e punti sensibili (M3.4);
+- vista di flusso con corsie per pacchetto o modulo (M3.5);
+- stampa ed export PDF, `StudyCode.exe`, zip portabile e installer senza
+  diritti di amministratore (M5).
+
+Le modifiche, versione per versione, sono in `CHANGELOG.md`.
 
 La cartella del progetto contiene `avvia.bat`, `README.md`, `requirements.txt`,
 `tests\` e la sottocartella `studycode\`, che è il programma vero e proprio
@@ -35,6 +44,32 @@ py -3.12 -m venv .venv
 
 `python -m studycode --debug` apre anche gli strumenti di sviluppo del browser
 integrato, utile per vedere gli errori dell'interfaccia.
+
+## Installazione come programma (.exe)
+
+Per avere StudyCode come programma normale (icona nel menu Start, niente
+Python da avviare a mano) si crea l'eseguibile **sul proprio PC Windows**:
+
+1. Doppio clic su `build_exe.bat` (serve Python 3.12 e, solo la prima volta,
+   internet per scaricare PyInstaller). Lo script crea l'ambiente `.venv-build`,
+   lancia i test, costruisce l'eseguibile e lo verifica con `StudyCode.exe --check`.
+2. In `dist\` trovi:
+   - `StudyCode\StudyCode.exe`: il programma (la cartella va tenuta intera);
+   - `StudyCode-1.0.0-portable.zip`: da estrarre dove vuoi, senza installare;
+   - `StudyCode-1.0.0-setup.exe`: l'installer, se hai Inno Setup 6. Si scarica
+     da jrsoftware.org: in installazione scegli *Install for me only*, così non
+     servono diritti di amministratore.
+
+L'installer mette StudyCode in `%LOCALAPPDATA%\Programs\StudyCode`, solo per
+l'utente corrente, con la voce nel menu Start (e, se vuoi, sul desktop). Si
+disinstalla da *Impostazioni → App*. Le impostazioni restano in
+`%APPDATA%\StudyCode`. Serve il runtime WebView2, già presente in Windows 11.
+
+`StudyCode.exe --version` mostra la versione; `StudyCode.exe --check FILE`
+controlla l'installazione senza aprire finestre e scrive l'esito in FILE.
+
+L'eseguibile non è firmato digitalmente: al primo avvio Windows SmartScreen può
+mostrare un avviso (*Altre informazioni → Esegui comunque*).
 
 ## Cosa fa la M1
 
@@ -187,12 +222,25 @@ di annotazioni rovinato viene ignorato, mai eseguito.
   `import * as ns`, `require()` anche destrutturato, `export default`,
   `export {a as b}`, `export … from`, `export *`, `module.exports`/`exports.x`;
   i percorsi relativi si risolvono con o senza estensione e con `index.js`.
-- Bash, Rust e Java arrivano con la M4 (per ora solo evidenziazione).
+- Bash, Rust, Java e TypeScript arrivano nella V2 (M4); nella V1 hanno solo
+  l'evidenziazione della sintassi.
 
 Prestazioni misurate: libreria standard di Python (300.000 righe, 56.000
 chiamate e 53.000 riferimenti) indicizzata in circa 6 secondi; codice di npm
 (14.000 righe JS) in 0,3 secondi; ogni aggiornamento del pannello in pochi
 millisecondi.
+
+## Stampa ed export PDF (M5)
+
+Pulsante **Stampa** in alto (o Ctrl+P). Scegli cosa stampare:
+
+- il **codice** del file aperto, colorato e con i numeri di riga;
+- i **collegamenti Prima / Dopo** del nodo mostrato nel pannello Relazioni;
+- la **vista di flusso**, in orizzontale.
+
+Per avere un PDF scegli come stampante *Salva come PDF* o *Microsoft Print to
+PDF*. Ogni pagina ha progetto, data e versione in testa e il numero di pagina in
+fondo. Non serve la rete né un programma esterno.
 
 ## Vista di flusso (M3.5)
 
@@ -298,22 +346,32 @@ studycode/
 │  └─ parsers/       un parser per linguaggio (python.py, javascript.py)
 └─ ui/               index.html, app.css, app.js, i18n.js, vendor/
 tests/               pytest + controllo interfaccia + fixtures/ (py_*, js_*, miopacchetto)
+packaging/           ricetta PyInstaller, installer Inno Setup, icona
+build_exe.bat        crea StudyCode.exe, lo zip portabile e l'installer
+CHANGELOG.md         modifiche versione per versione
 ```
 
 ## Piano
+
+### V1 — completata (1.0.0)
 
 | Milestone | Contenuto |
 |---|---|
 | M1 ✓ | cartella, albero, codice, lettura/modifica, temi, IT/EN |
 | M2 ✓ | parser e indice dei simboli per Python (tree-sitter), salto alla definizione |
 | M3 ✓ | grafo Prima → nodo → Dopo per Python e JavaScript, nodi ponte, catene |
-| V1.1 | funzioni e classi dentro l'albero |
 | M3.2 ✓ | funzioni dentro oggetti, chiamate dinamiche, decoratori, annotazioni |
 | M3.3 ✓ | tipi dedotti da return, annotazioni, attributi e catene di chiamate |
 | M3.4 ✓ | modalità analisi (sola lettura bloccata) e punti sensibili con catena Prima/Dopo |
-| M3.5 ✓ | vista di flusso, spenta di default (pulsante in alto): da un punto di ingresso, la sequenza ordinata dei passi disegnata su corsie, una per pacchetto/modulo, più il riepilogo pacchetto → pacchetto con il numero di passaggi. Ordine statico: rami (if, cicli) e chiamate dinamiche segnati come tali |
-| M4 | relazioni per Bash, Rust, Java, TypeScript (JavaScript anticipato in M3) |
-| M5 | stampa ed export PDF, `.exe` e installer |
+| M3.5 ✓ | vista di flusso, spenta di default: da un punto di ingresso, i passi in ordine su corsie per pacchetto o modulo, con i passaggi tra corsie. Ordine statico: rami, cicli e chiamate dinamiche segnati come tali |
+| M5 ✓ | stampa ed export PDF; `StudyCode.exe`, zip portabile e installer per l'utente corrente |
+
+### Versioni successive
+
+| Versione | Contenuto |
+|---|---|
+| V1.1 | funzioni e classi dentro l'albero |
+| V2 | **M4**: relazioni per Bash, Rust, Java, TypeScript (JavaScript è già in V1) |
 | V2 | analisi a runtime **facoltativa, spenta di default**: si attiva solo per scelta dell'utente, a progetto già caricato, e registra le chiamate reali eseguendo programma o test (archi *osservati*). Mai disponibile in modalità analisi senza conferma esplicita |
 | V2 | pannello librerie, spento di default e riducibile: per ogni libreria importata mostra le funzioni *usate qui* (offline) e quelle *disponibili*, con le categorie sensibili evidenziate. Prima legge la libreria installata nel progetto senza eseguirla; la rete serve solo per ciò che manca e solo a questo modulo: JSON da un elenco fisso di fonti ufficiali (PyPI, npm, crates.io/docs.rs, Maven Central, docs.python.org), HTTPS, niente cookie né redirect esterni, nessuna pagina web caricata nell'app, escono solo nome e versione della libreria, risultati in cache. In modalità analisi resta bloccato finché non lo confermi esplicitamente |
 | V2 | vista di flusso con l'ordine *osservato* durante l'analisi a runtime, sovrapposto a quello statico |
@@ -323,6 +381,7 @@ tests/               pytest + controllo interfaccia + fixtures/ (py_*, js_*, mio
 
 StudyCode: MIT (vedi `LICENSE`). tree-sitter, tree-sitter-python e
 tree-sitter-javascript: MIT.
-Monaco Editor: MIT
+L'eseguibile include anche Python (PSF License), pywebview (BSD-3-Clause) e
+pythonnet (MIT). Monaco Editor: MIT
 (`studycode/ui/vendor/monaco/LICENSE`). IBM Plex: SIL Open Font License
 (`studycode/ui/vendor/fonts/OFL-LICENSE`).

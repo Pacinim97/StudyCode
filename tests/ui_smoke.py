@@ -22,7 +22,7 @@ METHODS = ["get_settings", "save_settings", "choose_folder", "open_last_folder",
            "list_dir", "read_file", "set_edit_mode", "write_file",
            "index_status", "lookup", "outline", "relations_at", "relations",
            "annotations", "annotate", "remove_annotation", "search_symbols",
-           "set_analysis_mode", "sensitive_points", "flow_entries", "flow"]
+           "set_analysis_mode", "sensitive_points", "flow_entries", "flow", "app_info"]
 FIXTURE = ROOT / "tests" / "fixtures" / "py_demo"
 
 
@@ -186,7 +186,7 @@ def main(shots: Path) -> None:
         page.click('.node.file[data-path="run.sh"]')         # linguaggio non ancora analizzato
         wait_path("run.sh")
         cursor(2, 3)
-        page.wait_for_function("document.getElementById('rel-note').textContent.includes('M4')")
+        page.wait_for_function("document.getElementById('rel-note').textContent.includes('V2')")
         page.click('.node.file[data-path="app/main.py"]')
         wait_path("app/main.py")
 
@@ -260,6 +260,24 @@ def main(shots: Path) -> None:
         page.click('#flow-group [data-group="module"]')
         page.wait_for_function("[...document.querySelectorAll('#flow-grid .lane-name')].some(e => e.textContent === 'sistema.py')")
         page.screenshot(path=str(shots / "6b-flusso-moduli.png"))
+        # --- stampa / PDF (M5) ---------------------------------------------
+        page.evaluate("window.print = () => { window.__printed = (window.__printed || 0) + 1; }")
+        page.click("#btn-print")
+        page.wait_for_selector("#print-dlg:not([hidden])")
+        assert page.is_checked("#print-flow") and not page.is_checked("#print-code")
+        page.check("#print-code")
+        page.check("#print-rel")
+        page.click("#print-go")
+        page.wait_for_function("window.__printed === 1")
+        assert page.locator("#print-root .p-ln").count() > 5           # codice con i numeri di riga
+        assert page.locator("#print-root .p-flow .fstep").count() > 10
+        assert page.locator("#print-root .p-rel .rrow").count() >= 1
+        page.emulate_media(media="print")
+        page.pdf(path=str(shots / "7-stampa.pdf"), print_background=True, prefer_css_page_size=True)
+        page.emulate_media(media="screen")
+        page.evaluate("window.dispatchEvent(new Event('afterprint'))")
+        assert page.locator("#print-root > *").count() == 0
+
         page.locator("#flow-grid .fstep", has_text="registra_errore").dblclick()   # -> codice
         wait_path("flusso/main.py")                           # il punto della chiamata
         assert page.is_hidden("#flow")
