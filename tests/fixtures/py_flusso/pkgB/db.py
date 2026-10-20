@@ -1,0 +1,2 @@
+def carica():
+    return []

@@ -23,6 +23,7 @@
     <span class="sep" aria-hidden="true"></span>
     <button type="button" id="toggle-tree" class="chip on" aria-pressed="true" data-i18n="panel_tree">Albero</button>
     <button type="button" id="toggle-rel" class="chip on" aria-pressed="true" data-i18n="panel_relations">Relazioni</button>
+    <button type="button" id="toggle-flow" class="chip" aria-pressed="false" data-i18n="panel_flow" data-i18n-title="flow_hint">Flusso</button>
     <details class="menu" id="menu">
       <summary class="btn icon" aria-label="Impostazioni">⚙</summary>
       <div class="menu-body">
@@ -45,6 +46,26 @@
     </div>
     <div class="editor-wrap">
       <div id="editor" class="editor" hidden></div>
+      <section id="flow" class="flow" aria-labelledby="flow-title" hidden>
+        <div class="flow-bar">
+          <h2 id="flow-title" class="flow-title" data-i18n="flow_title">Flusso</h2>
+          <label class="flow-field"><span data-i18n="flow_entry">Parti da</span>
+            <select id="flow-entry"></select></label>
+          <button type="button" id="flow-here" class="btn small" data-i18n="flow_here" data-i18n-title="flow_here_hint">Dalla funzione corrente</button>
+          <div class="seg" role="group" id="flow-group">
+            <button type="button" class="seg-btn on" data-group="package" aria-pressed="true" data-i18n="flow_packages">Pacchetti</button>
+            <button type="button" class="seg-btn" data-group="module" aria-pressed="false" data-i18n="flow_modules">Moduli</button>
+          </div>
+          <label class="flow-field"><span data-i18n="flow_depth">Profondità</span>
+            <select id="flow-depth"><option>1</option><option>2</option><option selected>3</option><option>4</option><option>6</option><option>8</option><option>12</option></select></label>
+          <label class="flow-check"><input type="checkbox" id="flow-probable"> <span data-i18n="flow_probable">anche i probabili</span></label>
+          <button type="button" id="flow-open" class="btn small" disabled data-i18n="flow_open">Apri nel codice</button>
+        </div>
+        <div class="flow-sum" id="flow-sum"></div>
+        <div class="flow-scroll" id="flow-scroll">
+          <div class="flow-grid" id="flow-grid" role="list"></div>
+        </div>
+      </section>
       <div id="welcome" class="welcome">
         <h1 data-i18n="welcome_title">Apri un progetto per iniziare</h1>
         <p data-i18n="welcome_text"></p>

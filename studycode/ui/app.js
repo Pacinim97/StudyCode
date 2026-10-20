@@ -23,6 +23,7 @@ const state = {
   relTab: "links",   // scheda attiva del pannello: links | defs
   pinned: false,     // pannello bloccato sulla funzione attuale
   relDecos: null,    // evidenziazioni dei collegamenti nel codice
+  flow: { on: false, entries: null, entry: null, group: "package", depth: 3, probable: false, data: null, sel: -1, seq: 0 },
   risks: null,       // punti sensibili del progetto {categories, items, truncated}
   riskFilter: null,  // categoria selezionata; null = tutte
 };
@@ -52,6 +53,8 @@ function applyTexts() {
   document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => { el.placeholder = t(el.dataset.i18nPlaceholder); });
   document.querySelectorAll("[data-i18n-title]").forEach((el) => { el.title = t(el.dataset.i18nTitle); });
   renderRisks();
+  if (state.flow.entries) fillFlowEntries();
+  if (state.flow.on) renderFlow();
   $("mode").setAttribute("aria-label", t("mode_label"));
   if (!state.file) $("filebar-path").textContent = t("no_file");
   renderSymbol();
@@ -233,6 +236,7 @@ async function openFolder(info) {
   state.index = null;
   state.risks = null;
   state.riskFilter = null;
+  resetFlow();
   renderRisks();
   if (state.settings.analysis_mode) setRelTab("risks");
   pollIndex();
@@ -823,6 +827,219 @@ function setRelTab(tab) {
   if (tab === "risks" && !state.risks) runRisks();
 }
 
+// ---------- vista di flusso (M3.5) ----------
+// Le corsie sono i pacchetti (o i moduli); le righe sono i passi, nell'ordine in cui il codice
+// li esegue partendo dal punto di ingresso. La linea orizzontale segna il salto di corsia.
+function setFlow(on) {
+  const F = state.flow;
+  F.on = on;
+  $("flow").hidden = !on;
+  $("editor").style.visibility = on ? "hidden" : "";  // Monaco disegna minimappa e barre sopra a tutto
+  $("toggle-flow").classList.toggle("on", on);
+  $("toggle-flow").setAttribute("aria-pressed", String(on));
+  if (on && state.folder) {
+    if (!F.entries) loadFlowEntries();
+    else renderFlow();
+  }
+  if (on && !state.folder) renderFlow();
+  if (!on) state.editor?.layout();
+}
+async function loadFlowEntries() {
+  const F = state.flow;
+  try { F.entries = await call("flow_entries"); } catch (e) { F.entries = []; }
+  if (!F.entry || !F.entries.some((x) => x.node.id === F.entry)) F.entry = F.entries[0]?.node.id || null;
+  fillFlowEntries();
+  runFlow();
+}
+function entryLabel(node) {
+  return node.kind === "module" ? node.path : `${node.qualname}  (${node.path})`;
+}
+function fillFlowEntries() {
+  const F = state.flow, sel = $("flow-entry");
+  sel.replaceChildren();
+  const groups = {};
+  for (const e of F.entries || []) {
+    if (!groups[e.why]) {
+      groups[e.why] = el("optgroup");
+      groups[e.why].label = t("flow_why_" + e.why);
+    }
+    const o = el("option", "", entryLabel(e.node));
+    o.value = e.node.id;
+    groups[e.why].append(o);
+  }
+  if (F.custom && !(F.entries || []).some((e) => e.node.id === F.custom.id)) {
+    const g = el("optgroup");
+    g.label = t("flow_why_here");
+    const o = el("option", "", entryLabel(F.custom));
+    o.value = F.custom.id;
+    g.append(o);
+    sel.append(g);
+  }
+  for (const why of ["main", "script", "root"]) if (groups[why]) sel.append(groups[why]);
+  sel.disabled = !sel.options.length;
+  if (F.entry) sel.value = F.entry;
+}
+async function runFlow() {
+  const F = state.flow;
+  if (!F.on) return;
+  if (!state.folder || !F.entry) { F.data = null; renderFlow(); return; }
+  const seq = ++F.seq;
+  let data;
+  try { data = await call("flow", F.entry, F.group, F.depth, F.probable); } catch (e) { showError(e); return; }
+  if (seq !== F.seq) return;
+  F.data = data;
+  F.sel = -1;
+  renderFlow();
+}
+function laneName(id) {
+  return id ? id.split("/").pop() : (state.folder?.name || "/");
+}
+function renderFlow() {
+  const F = state.flow, D = F.data;
+  const grid = $("flow-grid"), sum = $("flow-sum");
+  grid.replaceChildren();
+  sum.replaceChildren();
+  $("flow-open").disabled = F.sel < 0;
+  for (const b of $("flow-group").querySelectorAll(".seg-btn")) {
+    b.classList.toggle("on", b.dataset.group === F.group);
+    b.setAttribute("aria-pressed", String(b.dataset.group === F.group));
+  }
+  if (!state.folder) { grid.append(el("p", "muted flow-empty", t("flow_no_folder"))); return; }
+  if (!F.entries) { grid.append(el("p", "muted flow-empty", t("flow_loading"))); return; }
+  if (!F.entry) {
+    grid.append(el("p", "muted flow-empty", state.index?.state === "running" ? t("flow_loading") : t("flow_no_entries")));
+    return;
+  }
+  if (!D) return;
+
+  // riepilogo: quante volte il flusso passa da un pacchetto all'altro
+  sum.append(el("span", "flow-count", t("flow_count", { steps: D.steps.length, lanes: D.lanes.length })));
+  if (D.transitions.length) {
+    sum.append(el("span", "muted", t("flow_moves")));
+    for (const m of D.transitions.slice(0, 8)) {
+      const c = el("span", "move");
+      c.append(el("b", "", laneName(m.from)), el("span", "arr", "→"), el("b", "", laneName(m.to)), el("span", "n", String(m.count)));
+      sum.append(c);
+    }
+  }
+  const notes = [];
+  if (D.hidden) notes.push(t("flow_hidden", { n: D.hidden }));
+  if (D.truncated) notes.push(t("flow_truncated"));
+  if (notes.length) sum.append(el("span", "muted flow-notes", notes.join(" ")));
+
+  const L = D.lanes.length;
+  grid.style.gridTemplateColumns = `2.75rem repeat(${L}, minmax(11.5rem, 1fr))`;
+  grid.append(el("div", "lane-head corner"));
+  D.lanes.forEach((ln, i) => {
+    const h = el("div", "lane-head");
+    h.style.gridColumn = String(i + 2);
+    const name = el("span", "lane-name", laneName(ln.id));
+    h.title = ln.id || state.folder?.name || "";
+    if (ln.id.includes("/")) h.append(el("span", "lane-dir", ln.id.slice(0, ln.id.lastIndexOf("/") + 1)));
+    h.append(name, el("span", "lane-n", String(ln.count)));
+    grid.append(h);
+    const rail = el("div", "lane-rail");
+    rail.style.gridColumn = String(i + 2);
+    if (i % 2) rail.classList.add("alt");
+    rail.style.gridRow = `2 / ${D.steps.length + 2}`;
+    grid.append(rail);
+  });
+  let prev = null;
+  D.steps.forEach((st, i) => {
+    const row = i + 2;
+    const num = el("div", "step-n", i === 0 ? "" : String(i));
+    num.style.gridRow = String(row);
+    grid.append(num);
+    if (prev !== null && prev !== st.lane_index) {  // salto di corsia
+      const a = Math.min(prev, st.lane_index), b = Math.max(prev, st.lane_index);
+      const j = el("div", "jump " + (st.lane_index > prev ? "right" : "left"));
+      j.style.gridRow = String(row);
+      j.style.gridColumn = `${a + 2} / ${b + 3}`;
+      j.style.setProperty("--span", String(b - a + 1));
+      grid.append(j);
+    }
+    prev = st.lane_index;
+    grid.append(flowStep(st, i, row));
+  });
+}
+function flowStep(st, i, row) {
+  const F = state.flow;
+  const b = el("button", "fstep" + (i === 0 ? " entry" : "") + (F.sel === i ? " sel" : "")
+    + (st.confidence === "probable" ? " probable" : "") + (st.confidence === "dynamic" ? " dynamic" : "")
+    + (st.repeat || st.recursive ? " seen" : ""));
+  b.type = "button";
+  b.setAttribute("role", "listitem");
+  b.style.gridRow = String(row);
+  b.style.gridColumn = String(st.lane_index + 2);
+  b.style.setProperty("--d", String(Math.max(0, st.depth - 1)));
+  const n = st.node;
+  const top = el("span", "fs-top");
+  if (st.depth > 1) top.append(el("span", "fs-depth", "↳"));
+  top.append(el("span", "fs-name", n ? (n.kind === "module" ? n.name : n.qualname) : st.label));
+  if (st.times > 1) top.append(el("span", "fs-times", "×" + st.times));
+  b.append(top);
+  const tags = el("span", "fs-tags");
+  const tag = (cls, key, vars) => tags.append(el("span", "ftag " + cls, t(key, vars)));
+  for (const c of st.ctx || []) tag("ctx " + c, "flow_ctx_" + c);
+  if (st.use) tag("use", "flow_use");
+  if (st.made_by) tag("made", "flow_made_by", { name: st.made_by.qualname });
+  if (st.recursive) tag("flag", "flow_recursive");
+  else if (st.repeat) tag("flag", "flow_repeat");
+  if (st.more) tag("flag more", "flow_more");
+  if (st.confidence === "probable") tag("conf", "conf_probable");
+  if (st.confidence === "dynamic") tag("conf", "flow_dynamic");
+  if (st.alternatives?.length) tag("conf", "flow_alternatives", { n: st.alternatives.length });
+  if (tags.childElementCount) b.append(tags);
+  const where = st.site ? `${st.site.path}:${st.site.line}` : n ? `${n.path}:${n.name_line}` : "";
+  b.title = `${n ? (n.signature || n.qualname) : st.label}\n${where}\n${t("flow_step_hint")}`;
+  b.addEventListener("click", () => selectFlowStep(i));
+  b.addEventListener("dblclick", () => openFlowStep(i));
+  b.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.shiftKey) { e.preventDefault(); openFlowStep(i); }
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const next = $("flow-grid").querySelectorAll(".fstep")[i + (e.key === "ArrowDown" ? 1 : -1)];
+      if (next) { next.focus(); next.click(); }
+    }
+  });
+  return b;
+}
+async function selectFlowStep(i) {
+  const F = state.flow;
+  F.sel = i;
+  $("flow-grid").querySelectorAll(".fstep").forEach((x, k) => x.classList.toggle("sel", k === i));
+  $("flow-open").disabled = false;
+  const st = F.data.steps[i];
+  if (!st.node) return;
+  state.pinned = true;
+  $("rel-pin").classList.add("on");
+  $("rel-pin").setAttribute("aria-pressed", "true");
+  state.relSeq++;
+  if (state.relTab !== "links") setRelTab("links");
+  await showRelationsOf(st.node.id);
+}
+async function openFlowStep(i) {
+  const st = state.flow.data?.steps[i];
+  if (!st) return;
+  setFlow(false);
+  if (st.site) await goTo(st.site.path, st.site.line, st.site.col, st.site.end_col - st.site.col);
+  else if (st.node) await goTo(st.node.path, st.node.name_line, st.node.name_col, st.node.kind === "module" ? 0 : st.node.name.length);
+}
+function flowFromHere() {
+  const f = state.rel?.focus;
+  if (!f || !["function", "method", "class", "module"].includes(f.kind)) { toast(t("flow_here_none"), true); return; }
+  const F = state.flow;
+  F.custom = f;
+  F.entry = f.id;
+  fillFlowEntries();
+  runFlow();
+}
+function resetFlow() {
+  const F = state.flow;
+  Object.assign(F, { entries: null, entry: null, custom: null, data: null, sel: -1 });
+  if (F.on) { renderFlow(); loadFlowEntries(); }
+}
+
 // ---------- modalità analisi e punti sensibili ----------
 // Analisi: il progetto non si può modificare (lo impone anche Python). Serve per studiare
 // codice di cui non ci si fida: StudyCode lo legge soltanto, non lo esegue mai.
@@ -937,6 +1154,8 @@ async function pollIndex() {
     runLookup();
     runRelations(true);
     if (state.relTab === "risks" || state.settings.analysis_mode || state.risks) runRisks();
+    if (state.flow.on) loadFlowEntries();
+    else state.flow.entries = null;
   }
 }
 function renderIndex() {
@@ -1022,6 +1241,16 @@ async function init() {
   $("tab-defs").addEventListener("click", () => setRelTab("defs"));
   $("tab-risks").addEventListener("click", () => setRelTab("risks"));
   $("btn-analysis").addEventListener("click", () => setAnalysis(!state.settings.analysis_mode));
+  $("toggle-flow").addEventListener("click", () => setFlow(!state.flow.on));
+  $("flow-entry").addEventListener("change", (e) => { state.flow.entry = e.target.value; runFlow(); });
+  $("flow-here").addEventListener("click", flowFromHere);
+  $("flow-group").addEventListener("click", (e) => {
+    const g = e.target.closest("[data-group]")?.dataset.group;
+    if (g && g !== state.flow.group) { state.flow.group = g; runFlow(); }
+  });
+  $("flow-depth").addEventListener("change", (e) => { state.flow.depth = Number(e.target.value); runFlow(); });
+  $("flow-probable").addEventListener("change", (e) => { state.flow.probable = e.target.checked; runFlow(); });
+  $("flow-open").addEventListener("click", () => openFlowStep(state.flow.sel));
   $("rel-pin").addEventListener("click", () => setPinned(!state.pinned));
   $("picker-cancel").addEventListener("click", closePicker);
   $("picker-save").addEventListener("click", savePicker);

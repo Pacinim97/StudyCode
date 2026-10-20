@@ -254,3 +254,52 @@ body.analysis .topbar{box-shadow:inset 0 -2px 0 var(--risk)}
 .rel.risk-chip.rete{background:var(--in-soft)}
 .rel.risk-chip.file,.rel.risk-chip.crittografia,.rel.risk-chip.dinamica{background:var(--hover)}
 .chip.risk-chip.on{border-color:currentColor;background:var(--hover)}
+
+/* ---- vista di flusso (M3.5): corsie per pacchetto, passi in ordine di esecuzione ---- */
+.flow{position:absolute;inset:0;z-index:3;display:flex;flex-direction:column;background:var(--paper);min-width:0}
+.flow-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:8px 14px;border-bottom:1px solid var(--line);background:var(--panel)}
+.flow-title{margin:0;font-size:14px;font-weight:600}
+.flow-field{display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--muted)}
+.flow-field select{max-width:22rem;font:12.5px var(--f-body);padding:2px 4px;border:1px solid var(--line);border-radius:4px;background:var(--paper);color:var(--ink)}
+.flow-check{display:flex;align-items:center;gap:5px;font-size:12.5px;color:var(--muted)}
+#flow-open{margin-left:auto}
+.flow-sum{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 10px;padding:7px 14px;border-bottom:1px solid var(--line);font-size:12.5px}
+.flow-count{font-weight:600}
+.move{display:inline-flex;align-items:baseline;gap:4px;padding:1px 8px;border-radius:999px;background:var(--hover);font-size:12px}
+.move b{font-weight:500}
+.move .arr{color:var(--accent)}
+.move .n{font-variant-numeric:tabular-nums;color:var(--muted);margin-left:2px}
+.flow-scroll{flex:1;min-height:0;overflow:auto}
+.flow-grid{display:grid;grid-auto-rows:auto;row-gap:3px;padding:0 10px 18px 0;position:relative;min-width:max-content}
+.flow-empty{padding:18px 16px;margin:0}
+.lane-head{grid-row:1;position:sticky;top:0;z-index:4;display:flex;align-items:baseline;gap:6px;padding:9px 10px 7px;background:var(--paper);border-bottom:2px solid var(--line);font-size:12.5px;min-width:0}
+.lane-head.corner{grid-column:1}
+.lane-name{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lane-dir{color:var(--muted);white-space:nowrap}
+.lane-n{margin-left:auto;color:var(--muted);font-variant-numeric:tabular-nums;font-size:11.5px}
+.lane-rail{z-index:0;margin:0 2px;border-radius:0 0 6px 6px}
+.lane-rail.alt{background:var(--panel)}
+.step-n{grid-column:1;z-index:1;align-self:center;text-align:right;padding-right:8px;font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+.jump{z-index:1;align-self:center;height:0;border-top:1.5px solid var(--accent);opacity:.6;margin:0 calc(50% / var(--span, 2));position:relative;pointer-events:none}
+.fstep{z-index:2;display:flex;flex-direction:column;gap:2px;margin:0 8px 0 calc(8px + var(--d) * 12px);padding:4px 9px;border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:5px;background:var(--paper);text-align:left;cursor:pointer;color:var(--ink);font:inherit;min-width:0}
+.fstep:hover{background:var(--hover)}
+.fstep:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.fstep.sel{background:var(--accent-soft);border-color:var(--accent)}
+.fstep.entry{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.fstep.entry .fs-name{font-weight:600}
+.fstep.seen{border-style:dashed;border-left-style:solid;border-left-color:var(--line);color:var(--muted)}
+.fstep.probable{border-left-color:var(--warn)}
+.fstep.dynamic{border-left-color:var(--warn);border-style:dashed}
+.fs-top{display:flex;align-items:baseline;gap:5px;min-width:0}
+.fs-depth{color:var(--muted);font-size:11px}
+.fs-name{font-family:var(--f-mono);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.fs-times{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+.fs-tags{display:flex;flex-wrap:wrap;gap:3px}
+.ftag{font-size:10.5px;padding:0 5px;border-radius:3px;background:var(--hover);color:var(--muted);white-space:nowrap}
+.ftag.ctx.if,.ftag.ctx.except{background:var(--use-soft);color:var(--use)}
+.ftag.ctx.loop{background:var(--ok-soft);color:var(--ok)}
+.ftag.ctx.callback{background:var(--in-soft);color:var(--in)}
+.ftag.made{background:var(--accent-soft);color:var(--accent)}
+.ftag.conf{color:var(--warn)}
+.ftag.more::after{content:" ▾"}
+@media (prefers-reduced-motion: reduce){.fstep{transition:none}}

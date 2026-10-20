@@ -12,6 +12,7 @@ import logging
 from .core import annotations as ann_store
 from .core.index import Indexer
 from .core import sensitive
+from .core.flow import Flow
 from .core.resolver import Resolver
 from .core.workspace import Workspace, WorkspaceError
 from .settings import Settings
@@ -41,6 +42,7 @@ class Api:
         self._dialog = dialog  # funzione che apre il selettore cartelle
         self._indexer = Indexer()
         self._resolver: Resolver | None = None
+        self._flow: tuple | None = None  # (resolver, versione dell'indice, Flow)
 
     def _analysis(self) -> bool:
         return bool(self._settings.data.get("analysis_mode"))
@@ -85,6 +87,40 @@ class Api:
             self._edit_mode = False
         self._settings.update({"analysis_mode": on})
         return on
+
+    def _flow_engine(self) -> Flow:
+        ws, res = self._ws(), self._res()
+        version = self._indexer.index.version
+        if self._flow is None or self._flow[0] is not res or self._flow[1] != version:
+            def read(path: str):
+                got = ws.read_source(path)
+                return got[0] if got else None
+            self._flow = (res, version, Flow(res, read))
+        return self._flow[2]
+
+    @_envelope
+    def flow_entries(self) -> list:
+        """Punti di ingresso proposti per la vista di flusso (main, script, funzioni che nessuno chiama)."""
+        return self._flow_engine().entries()
+
+    @_envelope
+    def flow(self, symbol_id: str, group: str = "package", depth: int = 3, probable: bool = False) -> dict:
+        """Sequenza dei passi da un punto di ingresso, divisa in corsie per pacchetto o modulo."""
+        if not isinstance(symbol_id, str) or "::" not in symbol_id or len(symbol_id) > 1000:
+            raise WorkspaceError("bad_request")
+        if group not in ("package", "module"):
+            raise WorkspaceError("bad_request")
+        path_part, qual = symbol_id.split("::", 1)
+        path = self._rel_path(path_part)
+        engine = self._flow_engine()
+        if not qual:
+            if self._indexer.index.file(path) is None:
+                raise WorkspaceError("not_found", symbol_id)
+            return engine.trace(None, path, group, int(depth), bool(probable))
+        sym = self._indexer.index.symbol(f"{path}::{qual}")
+        if sym is None:
+            raise WorkspaceError("not_found", symbol_id)
+        return engine.trace(sym, path, group, int(depth), bool(probable))
 
     @_envelope
     def sensitive_points(self) -> dict:

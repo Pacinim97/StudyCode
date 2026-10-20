@@ -194,6 +194,34 @@ chiamate e 53.000 riferimenti) indicizzata in circa 6 secondi; codice di npm
 (14.000 righe JS) in 0,3 secondi; ogni aggiornamento del pannello in pochi
 millisecondi.
 
+## Vista di flusso (M3.5)
+
+Pulsante **Flusso** nella barra in alto, spento di default. L'albero delle
+cartelle mostra come è *organizzato* il codice (pacchetti per tipo: check, CVE,
+esecuzione…); il flusso mostra come *funziona*: i passi nell'ordine in cui il
+programma li esegue, ognuno nella corsia del suo pacchetto o modulo.
+
+- **Parti da**: StudyCode propone i punti di ingresso (funzioni `main`, codice
+  eseguito all'avvio di un file, funzioni che nel progetto nessuno chiama, come
+  i comandi richiamati dinamicamente). Con *Dalla funzione corrente* parti dalla
+  funzione dove sta il cursore.
+- **Pacchetti / Moduli**: le corsie sono le cartelle o i singoli file. In alto,
+  i *passaggi* contano quante volte il flusso salta da una corsia all'altra.
+- **Ordine**: si seguono le chiamate nell'ordine di esecuzione, con gli
+  argomenti prima della chiamata che li usa (`decodifica(scarica(url))` →
+  `scarica`, poi `decodifica`). Ogni funzione si espande la prima volta; dopo è
+  segnata *già vista sopra*. *Profondità* limita quanto si scende.
+- **Etichette**: *se*, *ciclo*, *try*, *se errore*, *richiamata dopo* (dentro una
+  funzione anonima), *passata come valore*, *creata da* (nodo ponte),
+  *ricorsione*, *continua* (c'è altro oltre la profondità scelta).
+- Clic su un passo: i suoi collegamenti Prima/Dopo nel pannello sotto. Doppio
+  clic (o Maiusc+Invio, o *Apri nel codice*): vai alla riga della chiamata.
+
+È un ordine **statico**, letto dal codice: quale ramo di un `if` venga preso, e
+quante volte giri un ciclo, si saprà solo con l'analisi a runtime (V2). Le
+chiamate incerte sono nascoste; *anche i collegamenti probabili* le mostra, senza
+scendere al loro interno.
+
 ## Modalità analisi (M3.4)
 
 Pulsante **Analisi** nella barra in alto. Serve per studiare codice di cui non
@@ -265,6 +293,7 @@ studycode/
 │  ├─ index.py       indice di progetto, ricerca, indicizzazione in background
 │  ├─ resolver.py    collega le chiamate alle definizioni (chi chiama, cosa chiama)
 │  ├─ sensitive.py   punti sensibili (esecuzione, rete, offuscamento…)
+│  ├─ flow.py        vista di flusso: punti di ingresso, passi in ordine, corsie
 │  ├─ annotations.py annotazioni in .studycode/annotazioni.json
 │  └─ parsers/       un parser per linguaggio (python.py, javascript.py)
 └─ ui/               index.html, app.css, app.js, i18n.js, vendor/
@@ -282,7 +311,7 @@ tests/               pytest + controllo interfaccia + fixtures/ (py_*, js_*, mio
 | M3.2 ✓ | funzioni dentro oggetti, chiamate dinamiche, decoratori, annotazioni |
 | M3.3 ✓ | tipi dedotti da return, annotazioni, attributi e catene di chiamate |
 | M3.4 ✓ | modalità analisi (sola lettura bloccata) e punti sensibili con catena Prima/Dopo |
-| M3.5 | vista di flusso, spenta di default (pulsante in alto): da un punto di ingresso, la sequenza ordinata dei passi disegnata su corsie, una per pacchetto/modulo, più il riepilogo pacchetto → pacchetto con il numero di passaggi. Ordine statico: rami (if, cicli) e chiamate dinamiche segnati come tali |
+| M3.5 ✓ | vista di flusso, spenta di default (pulsante in alto): da un punto di ingresso, la sequenza ordinata dei passi disegnata su corsie, una per pacchetto/modulo, più il riepilogo pacchetto → pacchetto con il numero di passaggi. Ordine statico: rami (if, cicli) e chiamate dinamiche segnati come tali |
 | M4 | relazioni per Bash, Rust, Java, TypeScript (JavaScript anticipato in M3) |
 | M5 | stampa ed export PDF, `.exe` e installer |
 | V2 | analisi a runtime **facoltativa, spenta di default**: si attiva solo per scelta dell'utente, a progetto già caricato, e registra le chiamate reali eseguendo programma o test (archi *osservati*). Mai disponibile in modalità analisi senza conferma esplicita |

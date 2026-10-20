@@ -22,7 +22,7 @@ METHODS = ["get_settings", "save_settings", "choose_folder", "open_last_folder",
            "list_dir", "read_file", "set_edit_mode", "write_file",
            "index_status", "lookup", "outline", "relations_at", "relations",
            "annotations", "annotate", "remove_annotation", "search_symbols",
-           "set_analysis_mode", "sensitive_points"]
+           "set_analysis_mode", "sensitive_points", "flow_entries", "flow"]
 FIXTURE = ROOT / "tests" / "fixtures" / "py_demo"
 
 
@@ -50,6 +50,7 @@ def main(shots: Path) -> None:
     shutil.copytree(ROOT / "tests" / "fixtures" / "js_ponte", proj / "js")  # l'esempio A -> B -> C
     shutil.copytree(ROOT / "tests" / "fixtures" / "py_oggetti", proj / "ogg")  # oggetti, dinamiche
     shutil.copytree(ROOT / "tests" / "fixtures" / "py_sensibili", proj / "sens")  # punti sensibili
+    shutil.copytree(ROOT / "tests" / "fixtures" / "py_flusso", proj / "flusso")   # vista di flusso
     (proj / "run.sh").write_text("#!/bin/bash\npython3 -m app.main\n", encoding="utf-8")
     main_py = proj / "app" / "main.py"
     api = Api(Settings(tmp / "settings.json"), dialog=lambda start: str(proj))
@@ -84,7 +85,7 @@ def main(shots: Path) -> None:
         # --- M2: indice ----------------------------------------------------
         page.click("#btn-open-2")
         page.wait_for_function("document.getElementById('st-index').textContent.startsWith('Indice:')")
-        assert "12 file" in page.text_content("#st-index"), page.text_content("#st-index")
+        assert "22 file" in page.text_content("#st-index"), page.text_content("#st-index")
         page.click('.node.dir[data-path="app"]')
         page.click('.node.file[data-path="app/main.py"]')
         wait_path("app/main.py")
@@ -236,6 +237,33 @@ def main(shots: Path) -> None:
         assert api.set_edit_mode(True)["error"] == "analysis_mode"
         page.click("#btn-analysis")
         assert page.is_enabled("#mode-edit")
+        page.click("#rel-pin")
+        page.click("#tab-defs")
+
+        # --- vista di flusso (M3.5) -----------------------------------------
+        assert page.is_hidden("#flow")                        # spenta di default
+        page.click("#toggle-flow")
+        page.wait_for_selector("#flow-grid .fstep")
+        assert page.get_attribute("#toggle-flow", "aria-pressed") == "true"
+        page.select_option("#flow-entry", "flusso/main.py::main")
+        page.wait_for_function("document.querySelector('#flow-grid .fstep.entry')?.textContent.includes('main')"
+                               " && document.querySelectorAll('#flow-grid .lane-head:not(.corner)').length === 4")
+        lanes = page.locator("#flow-grid .lane-head:not(.corner)").all_text_contents()
+        assert [x.rstrip("0123456789") for x in lanes] == ["flusso", "flusso/pkgA", "flusso/pkgB", "flusso/pkgC"], lanes
+        assert page.locator("#flow-grid .jump").count() >= 8
+        assert "pkgB→pkgC2" in page.text_content("#flow-sum").replace(" ", "")
+        page.select_option("#flow-depth", "4")
+        page.wait_for_function("document.body.textContent.includes('ricorsione')")
+        page.screenshot(path=str(shots / "6-flusso.png"))
+        page.locator("#flow-grid .fstep", has_text="report").click()     # passo -> collegamenti
+        page.wait_for_function("document.getElementById('focus').textContent.includes('report')")
+        page.click('#flow-group [data-group="module"]')
+        page.wait_for_function("[...document.querySelectorAll('#flow-grid .lane-name')].some(e => e.textContent === 'sistema.py')")
+        page.screenshot(path=str(shots / "6b-flusso-moduli.png"))
+        page.locator("#flow-grid .fstep", has_text="registra_errore").dblclick()   # -> codice
+        wait_path("flusso/main.py")                           # il punto della chiamata
+        assert page.is_hidden("#flow")
+        assert current_line() == line_of(proj / "flusso" / "main.py", "registra_errore")
         page.click("#rel-pin")
         page.click("#tab-defs")
 
