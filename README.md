@@ -385,3 +385,24 @@ L'eseguibile include anche Python (PSF License), pywebview (BSD-3-Clause) e
 pythonnet (MIT). Monaco Editor: MIT
 (`studycode/ui/vendor/monaco/LICENSE`). IBM Plex: SIL Open Font License
 (`studycode/ui/vendor/fonts/OFL-LICENSE`).
+
+## Avvio su Linux (Fedora)
+
+Componenti di sistema (una volta sola):
+
+```bash
+sudo dnf install python3 python3-gobject gtk3 webkit2gtk4.1
+```
+
+Da terminale nella cartella del progetto: `./avvia.sh` (la prima volta crea `.venv` e
+installa le dipendenze; serve internet solo allora).
+
+Installazione per l'utente corrente (voce nel menu, comando `studycode`, niente root):
+
+```bash
+./packaging/linux/install.sh      # per rimuoverla: ./packaging/linux/uninstall.sh
+./packaging/linux/build_tarball.sh   # crea dist/StudyCode-<versione>-linux.tar.gz
+```
+
+Le impostazioni stanno in `~/.config/studycode/`. Su Wayland/X11 la finestra usa WebKitGTK;
+la stampa apre il dialogo di GTK, da cui si può scegliere "Stampa su file" (PDF).

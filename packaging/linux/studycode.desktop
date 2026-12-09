@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=StudyCode
+GenericName=Esploratore di codice
+Comment=Esploratore di codice locale
+Exec=@EXEC@
+Icon=studycode
+Terminal=false
+Categories=Development;Utility;
+StartupWMClass=studycode

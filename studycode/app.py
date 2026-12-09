@@ -33,6 +33,13 @@ def self_check() -> list[str]:
         import webview  # noqa: F401
         if sys.platform == "win32":  # carica .NET e WebView2 senza aprire finestre
             import webview.platforms.winforms  # noqa: F401
+        elif sys.platform.startswith("linux"):  # PyGObject + WebKitGTK (dnf: python3-gobject webkit2gtk4.1)
+            import gi
+            gi.require_version("Gtk", "3.0")
+            try:
+                gi.require_version("WebKit2", "4.1")
+            except ValueError:
+                gi.require_version("WebKit2", "4.0")
     except Exception as exc:  # noqa: BLE001
         problems.append(f"pywebview: {type(exc).__name__}: {exc}")
     return problems
